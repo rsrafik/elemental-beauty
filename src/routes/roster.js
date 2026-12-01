@@ -84,6 +84,12 @@ import { PAYMENT_INCLUDE, enforcePaymentRules, keepsBooks, notifyDoorUndone, not
 // staff: none of this is theirs for that one, so they can't check themselves
 // in or see who else came. Their own page for it is the member's (see
 // requireNotAttendee).
+//
+// The exception is an event with "allow j-board access" on (jboardDoor): any
+// j-board member keeps running its door while signed up.
+// Whoever's running it, though, j-board never does any of it to themselves —
+// no ticking themselves in, no settling or taking back their own payment, no
+// putting themselves on the list (refuseSelf). Someone else has to.
 
 // seats spoken for — an open offer holds one
 const TAKEN = { attendanceStatus: { in: ['rsvped', 'attended', 'offered'] } }
@@ -115,8 +121,27 @@ const ATTENDEES = {
     event: { linkName: 'memberEvent', compound: 'memberId_eventId', key: 'eventId' }
 }
 
+// J-board, on an event with "allow j-board access" on (events.jboardAccess):
+// its door stays theirs to run while they're signed up for it. Mirrors
+// jboardDoor in frontend/lib/roles.js.
+export async function jboardDoor(req, eventId) {
+    if (req.role !== 'jboard') { return false }
+    const event = await prisma.event.findUnique({ where: { eventId }, select: { jboardAccess: true } })
+    return event?.jboardAccess === true
+}
+
+// The 403 for j-board doing something at the door to themselves — checking
+// themselves in, their own dues or entry, their own place on the list (see
+// the note above). True when it's refused.
+export function refuseSelf(req, res, memberId) {
+    if (req.role !== 'jboard' || memberId !== req.userId) { return false }
+    res.status(403).json({ message: 'That’s you. Someone else has to do this one' })
+    return true
+}
+
 // Refuses a j-board member who's signed up for the lab (or event, `kindName`)
-// at `req.params[param]` — see the note above.
+// at `req.params[param]` — see the note above — unless it's an event whose
+// door is theirs anyway (jboardDoor).
 export function requireNotAttendee(param = 'id', kindName = 'lab') {
     const { linkName, compound, key } = ATTENDEES[kindName]
     return async (req, res, next) => {
@@ -128,7 +153,9 @@ export function requireNotAttendee(param = 'id', kindName = 'lab') {
                 where: { [compound]: { memberId: req.userId, [key]: parentId } },
                 select: { attendanceStatus: true }
             })
-            if (row) { return res.status(403).json({ message: `You’re signed up for this ${kindName}, so its attendance isn’t yours to run` }) }
+            if (row && !(kindName === 'event' && await jboardDoor(req, parentId))) {
+                return res.status(403).json({ message: `You’re signed up for this ${kindName}, so its attendance isn’t yours to run` })
+            }
             next()
         } catch (err) {
             next(err)
@@ -466,6 +493,7 @@ export function mountRoster(router, kind) {
                     select: { userId: true, member: { select: { userId: true } } }
                 })
                 if (!user?.member) { return res.status(404).json({ message: `No member called @${username}` }) }
+                if (refuseSelf(req, res, user.userId)) { return }
                 const existing = await link.findUnique({ where: where(parentId, user.userId) })
                 if (existing) { return res.status(409).json({ message: `@${username} is already on the list` }) }
                 await link.create({
@@ -485,6 +513,7 @@ export function mountRoster(router, kind) {
 
             const memberId = Number(req.body.memberId)
             if (!Number.isInteger(memberId)) { return res.status(400).json({ message: 'memberId is required' }) }
+            if (refuseSelf(req, res, memberId)) { return }
             const existing = await link.findUnique({ where: where(parentId, memberId) })
             if (!existing) { return res.status(404).json({ message: 'That member is not on the list' }) }
             const status = existing.attendanceStatus

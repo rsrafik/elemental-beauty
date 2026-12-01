@@ -5,10 +5,10 @@ import { Prisma } from '../generated/prisma/client.ts'
 import { draftImagePath, imageFrom, readImage } from '../images.js'
 import { memo, SHARED_MS } from '../memo.js'
 import { seatCounts, standings } from '../seats.js'
-import requireRole from '../middleware/requireRole.js'
+import requireRole, { denyRole } from '../middleware/requireRole.js'
 import { onTreasuryTeam } from '../middleware/treasury.js'
 import { eventPoints } from '../points.js'
-import { mountRoster, requireNotAttendee } from './roster.js'
+import { mountRoster, refuseSelf, requireNotAttendee } from './roster.js'
 import { mountFeedback } from '../feedback.js'
 import { OFFER_HOURS, acceptOffer, confirmSpot, expireOffers, lockParent, offerNext, startsAt } from '../offers.js'
 import { PARENT_SELECT, dueBackOnError, dueDateBack, dueOverrideError, payable, paymentDueAt, readDueOverride, readNoDue, resweep } from '../payable.js'
@@ -241,7 +241,7 @@ router.get('/', async (req, res) => {
             orderBy: [{ date: when === 'past' ? 'desc' : 'asc' }, { startTime: 'asc' }]
         })),
         seatCounts('event'),
-        standings('event', req.userId, ['attendanceStatus']),
+        standings('event', req.userId, ['attendanceStatus', 'doorPayment']),
         // What staff's cards show for one with edits parked: the draft — its
         // fields as saved, less the picture, which is a data URL and goes as
         // an address like every other (draftImagePath). Its fingerprint is
@@ -289,8 +289,9 @@ router.get('/', async (req, res) => {
             waitlistCount: seats(event.eventId).waiting,
             mine: mine.get(event.eventId)?.attendanceStatus ?? null,
             // unpaid dues: { schoolYear, amount, price } — the card shows the
-            // price, the page warns about it (see src/dues.js)
-            dues: duesFor(event, owe)
+            // price, the page warns about it (see src/dues.js). Nothing owed
+            // once their entry for this one is settled, as on its page.
+            dues: mine.get(event.eventId)?.doorPayment ? null : duesFor(event, owe)
         })))
     } catch (err) {
         console.error(err.message)
@@ -664,6 +665,23 @@ router.put('/:id', requireRole('officer'), async (req, res) => {
     }
 })
 
+// The event's "allow j-board access" switch, from its dots menu on /events:
+// { allowed }. Officers, the treasurer and admins only — not j-board, whose
+// access it is (see jboardDoor in roster.js).
+router.put('/:id/jboard-access', requireRole('officer'), denyRole('jboard'), async (req, res) => {
+    const eventId = parseInt(req.params.id)
+    if (isNaN(eventId)) { return res.status(400).json({ message: 'Invalid event id' }) }
+    if (typeof req.body?.allowed !== 'boolean') { return res.status(400).json({ message: 'allowed must be true or false' }) }
+    try {
+        const event = await prisma.event.update({ where: { eventId }, data: { jboardAccess: req.body.allowed }, select: { eventId: true, jboardAccess: true } })
+        res.json(event)
+    } catch (err) {
+        if (err.code === 'P2025') { return res.status(404).json({ message: 'Event not found' }) }
+        console.error(err.message)
+        res.sendStatus(500)
+    }
+})
+
 router.delete('/:id', requireRole('officer'), async (req, res) => {
     const eventId = parseInt(req.params.id)
     if (isNaN(eventId)) { return res.status(400).json({ message: 'Invalid event id' }) }
@@ -871,6 +889,8 @@ router.post('/:eventId/checkin', requireRole('officer'), requireNotAttendee('eve
     } catch {
         return res.status(400).json({ message: 'Invalid QR code' })
     }
+    // j-board scanning their own code (see refuseSelf)
+    if (refuseSelf(req, res, decoded.id)) { return }
 
     try {
         const event = await prisma.event.findUnique({ where: { eventId }, select: PARENT_SELECT.event })

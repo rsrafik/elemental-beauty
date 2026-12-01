@@ -15,7 +15,7 @@ import HideFromEventsToggle from '@/components/events/HideFromEventsToggle'
 import { LinksField, cleanLinks } from '@/components/events/EventLinks'
 import TeamField from '@/components/events/TeamField'
 import { MeetingLinkField } from '@/components/events/MeetingLink'
-import { canAddEvents, canChange, hiddenTracks } from '@/lib/roles'
+import { canAddEvents, canChange, grantsJboardAccess, jboardDoor, hiddenTracks } from '@/lib/roles'
 import { useJboardTeams, useRole } from '@/lib/session'
 import { doneOpeningNew, wantsNew } from '@/lib/openNew'
 import { splitByDate, CompletedDivider, COMPLETED_CARD } from '@/components/CardSections'
@@ -36,6 +36,12 @@ import ScrollHint from '@/components/ScrollHint'
 // (see OfficerLabs): the rsvp button on an event still to come, and "my QR" on
 // one they hold a spot for, for another officer to scan at the door. One
 // they're signed up for opens the member's page rather than its check-in.
+//
+// Officers, the treasurer and admins get a dots menu instead of going straight
+// to the editor: "edit event", and the "allow j-board access" switch. On, and
+// j-board keep the check-in page of one they've signed up for (jboardDoor in
+// lib/roles.js). Their own spot they pay for (unless they're a VIP) from a
+// "pay" button under the rsvp, which opens the member's page for it.
 //
 // Same page as /labs for officers — cards with a dots menu, a + in the header,
 // one dialog serving both — but the dialog is the calendar's new-event form:
@@ -97,6 +103,11 @@ export function toCard(row) {
 		// rsvp button reads both
 		taken: event.taken ?? 0,
 		mine: event.mine ?? null,
+		// what they owe for it, null once paid or when it asks nothing — the
+		// "pay" button reads it
+		dues: event.dues ?? null,
+		// "allow j-board access", in the dots menu
+		jboardAccess: event.jboardAccess === true,
 		// "save draft", as on /labs: one never published is a purple card
 		// members can't see; a live one can have edits waiting (hasDraft),
 		// and goes purple too until they're published or discarded
@@ -1203,10 +1214,14 @@ export default function OfficerEvents() {
 	// offer "view content" — the event as a VIP sees it, without the rsvp.
 	// J-board's treasury team doesn't get the + either (canAddEvents).
 	const role = useRole()
+	const teams = useJboardTeams()
 	const changes = canChange(role)
-	const adds = canAddEvents(role, useJboardTeams())
+	const adds = canAddEvents(role, teams)
 	const signsUp = role === 'jboard'
-	// the advisor's card whose dots menu is open
+	// officers, the treasurer and admins: the dots open a menu with the
+	// "allow j-board access" switch rather than the editor
+	const grants = grantsJboardAccess(role)
+	// the card whose dots menu is open
 	const [menuFor, setMenuFor] = useState(null)
 	const closeMenu = useCallback(() => setMenuFor(null), [])
 	// events with an rsvp on its way, so a double click can't send two
@@ -1279,18 +1294,59 @@ export default function OfficerEvents() {
 		}
 	}
 
-	// the advisor's dots: "view content", the event as a VIP sees it
-	const advisorMenu = (row) => role === 'advisor' ? {
-		onMenu: () => setMenuFor((open) => (open === row.id ? null : row.id)),
-		menu: menuFor === row.id && (
-			<CardMenu
-				title={row.title}
-				onClose={closeMenu}
-				previewLabel="view content"
-				onPreview={() => router.push(`/events/preview?id=${row.id}`)}
-			/>
-		),
-	} : {}
+	// "allow j-board access": flipped on the card first and put back if the
+	// API refuses — the menu stays open, so the switch visibly answers
+	const toggleJboard = async (row) => {
+		const value = !row.jboardAccess
+		const flip = (to) => setEvents((prev) => prev.map((one) => (one.id === row.id ? { ...one, jboardAccess: to } : one)))
+		flip(value)
+		setError(null)
+		try {
+			await eventsApi.setJboardAccess(row.id, value)
+		} catch (err) {
+			flip(!value)
+			setError(err.message)
+		}
+	}
+
+	// The dots. The advisor's: "view content", the event as a VIP sees it.
+	// Officers, the treasurer and admins: "edit event" and the "allow j-board
+	// access" switch (not on an e-board one, which j-board never sees).
+	// J-board: straight to the editor, as before.
+	const toggleMenu = (row) => () => setMenuFor((open) => (open === row.id ? null : row.id))
+	const cardMenu = (row) => {
+		if (role === 'advisor') return {
+			onEdit: null,
+			onMenu: toggleMenu(row),
+			menu: menuFor === row.id && (
+				<CardMenu
+					title={row.title}
+					onClose={closeMenu}
+					previewLabel="view content"
+					onPreview={() => router.push(`/events/preview?id=${row.id}`)}
+				/>
+			),
+		}
+		if (grants) return {
+			onEdit: null,
+			onMenu: toggleMenu(row),
+			menu: menuFor === row.id && (
+				<CardMenu
+					title={row.title}
+					onClose={closeMenu}
+					editLabel="edit event"
+					onEdit={() => {
+						setMenuFor(null)
+						openEditor(row)
+					}}
+					jboard={row.jboardAccess}
+					jboardLabel="allow j-board access"
+					onJboard={row.track !== 'officers' ? () => toggleJboard(row) : null}
+				/>
+			),
+		}
+		return { onEdit: changes ? () => openEditor(row) : null }
+	}
 
 	// j-board's row under a card, as on /labs: the rsvp button on an event
 	// that hasn't reached its day, and "my QR" on one they hold a spot for,
@@ -1302,53 +1358,94 @@ export default function OfficerEvents() {
 		const upcoming = row.date > today()
 		const holding = row.mine === 'rsvped' || row.mine === 'offered'
 		if (!upcoming && !holding && row.mine !== 'attended') return null
+		// j-board on an event open to them: the card opens its
+		// check-in page, so paying for their own spot is this button — the
+		// member's page for it, with the event and its payment section
+		const pays = holding && row.dues && jboardDoor(role, row)
 		return (
 			<div className="
 				flex
-				flex-wrap
+				flex-col
 				items-center
-				justify-center
 				gap-2
 			">
-				{(upcoming || row.mine === 'attended') && (
-					<span onClick={(clicked) => clicked.stopPropagation()}>
-						<RsvpButton
-							going={row.mine === 'rsvped' || row.mine === 'waitlisted'}
-							waitlist={row.mine === 'waitlisted' || (row.mine !== 'rsvped' && row.capacity != null && row.taken >= row.capacity)}
-							offered={row.mine === 'offered'}
-							attended={row.mine === 'attended'}
-							onClick={() => toggleRsvp(row)}
-						/>
-					</span>
-				)}
-				{holding && (
+				<div className="
+					flex
+					flex-wrap
+					items-center
+					justify-center
+					gap-2
+				">
+					{(upcoming || row.mine === 'attended') && (
+						<span onClick={(clicked) => clicked.stopPropagation()}>
+							<RsvpButton
+								going={row.mine === 'rsvped' || row.mine === 'waitlisted'}
+								waitlist={row.mine === 'waitlisted' || (row.mine !== 'rsvped' && row.capacity != null && row.taken >= row.capacity)}
+								offered={row.mine === 'offered'}
+								attended={row.mine === 'attended'}
+								onClick={() => toggleRsvp(row)}
+							/>
+						</span>
+					)}
+					{holding && (
+						<button
+							type="button"
+							onClick={(clicked) => {
+								// the card underneath opens the event's page
+								clicked.stopPropagation()
+								setShowQr(true)
+							}}
+							className="
+								rounded-full
+								border
+								border-black/25
+								px-4
+								py-1.5
+								font-vietnam
+								font-semibold
+								text-sm
+								text-[#FF7C45]
+								cursor-pointer
+								transition-all
+								duration-200
+								ease-out
+								hover:-translate-y-0.5
+								hover:border-black/60
+								active:translate-y-0
+							"
+						>
+							my QR
+						</button>
+					)}
+				</div>
+				{pays && (
 					<button
 						type="button"
 						onClick={(clicked) => {
-							// the card underneath opens the event's page
+							// the card underneath opens the check-in page
 							clicked.stopPropagation()
-							setShowQr(true)
+							router.push(`/events/view?id=${row.id}&pay=1`)
 						}}
 						className="
 							rounded-full
-							border
-							border-black/25
-							px-4
+							bg-[#FF7C45]
+							px-5
 							py-1.5
 							font-vietnam
 							font-semibold
 							text-sm
-							text-[#FF7C45]
+							text-white
 							cursor-pointer
+							shadow-[0_2px_6px_rgba(0,0,0,0.15)]
 							transition-all
 							duration-200
 							ease-out
 							hover:-translate-y-0.5
-							hover:border-black/60
+							hover:brightness-95
 							active:translate-y-0
 						"
 					>
-						my QR
+						pay
 					</button>
 				)}
 			</div>
@@ -1511,8 +1608,7 @@ export default function OfficerEvents() {
 						published={row.published}
 						hasDraft={row.hasDraft}
 						onOpen={() => router.push(`/events/view?id=${row.id}`)}
-						onEdit={changes ? () => openEditor(row) : null}
-						{...advisorMenu(row)}
+						{...cardMenu(row)}
 						action={rsvpFor(row)}
 					/>
 				))}
@@ -1535,8 +1631,7 @@ export default function OfficerEvents() {
 								published={row.published}
 								hasDraft={row.hasDraft}
 								onOpen={() => router.push(`/events/view?id=${row.id}`)}
-								onEdit={changes ? () => openEditor(row) : null}
-								{...advisorMenu(row)}
+								{...cardMenu(row)}
 							/>
 						))}
 					</div>

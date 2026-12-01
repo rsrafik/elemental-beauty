@@ -274,6 +274,8 @@ export const events = {
 	create: (event) => api('/events', { method: 'POST', body: event }),
 	update: (id, event) => api(`/events/${id}`, { method: 'PUT', body: event }),
 	remove: (id) => api(`/events/${id}`, { method: 'DELETE' }),
+	// Officers, the treasurer and admins: its "allow j-board access" switch
+	setJboardAccess: (id, allowed) => api(`/events/${id}/jboard-access`, { method: 'PUT', body: { allowed } }),
 	rsvp: (id) => api(`/events/${id}/rsvp`, { method: 'POST' }),
 	unrsvp: (id) => api(`/events/${id}/rsvp`, { method: 'DELETE' }),
 	get: (id) => api(`/events/${id}`),

@@ -137,6 +137,23 @@ export function canEditLab(user, lab) {
 	return user?.role === 'jboard' && lab?.jboardCanEdit === true
 }
 
+// Events. J-board signed up for an event gets the member's page for it, not
+// its check-in — except on an event with "allow j-board access" on (in its
+// dots menu on /events, officers and up but not j-board). Then any j-board
+// member keeps its check-in page, and pays for it (unless they're a VIP) from
+// the "pay" button under their rsvp. Even then they don't check themselves in
+// or touch their own payment. Mirrors jboardDoor in src/routes/roster.js,
+// which is the one that counts. `event` is a row off the API (it carries
+// jboardAccess).
+export function jboardDoor(role, event) {
+	return role === 'jboard' && event?.jboardAccess === true
+}
+
+// Who flips that switch: officers, the treasurer and admins.
+export function grantsJboardAccess(role) {
+	return hasRole('officer', role) && role !== 'jboard' && canChange(role)
+}
+
 // The one case that isn't a rank check: the treasurer's own version of
 // analytics. Admin gets it too since admin outranks treasurer — swap to
 // `role === 'treasurer'` if it should be treasurer and nobody else.

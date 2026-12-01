@@ -4,7 +4,7 @@ import prisma from '../prismaClient.js'
 import { Prisma } from '../generated/prisma/client.ts'
 import requireRole from '../middleware/requireRole.js'
 import { POINTS } from '../points.js'
-import { mountRoster, requireNotAttendee } from './roster.js'
+import { mountRoster, refuseSelf, requireNotAttendee } from './roster.js'
 import { mountFeedback } from '../feedback.js'
 import { OFFER_HOURS, acceptOffer, confirmSpot, expireOffers, lockParent, offerNext, startsAt } from '../offers.js'
 import { PARENT_SELECT, dueBackOnError, dueDateBack, dueOverrideError, payable, paymentDueAt, readDueOverride, readNoDue, resweep } from '../payable.js'
@@ -1049,6 +1049,8 @@ router.post('/:labId/checkin', requireRole('officer'), requireNotAttendee('labId
     } catch {
         return res.status(400).json({ message: 'Invalid QR code' })
     }
+    // j-board scanning their own code (see refuseSelf)
+    if (refuseSelf(req, res, decoded.id)) { return }
 
     try {
         const lab = await prisma.lab.findUnique({ where: { labId }, select: PARENT_SELECT.lab })

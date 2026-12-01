@@ -187,7 +187,7 @@ function MenuSwitch({ label, on, tint, onClick }) {
 // whether each switch is on — j-board may edit it, and it's taking sign-ups.
 // The advisor, who can't edit, gets `onPreview` and nothing else — events'
 // cards borrow it for theirs, under their own `previewLabel`.
-export function CardMenu({ title, onPreview, previewLabel = 'preview lab', onQuiz, onEdit, onDelete, jboard = false, onJboard, rsvps = true, onRsvps, onClose }) {
+export function CardMenu({ title, onPreview, previewLabel = 'preview lab', onQuiz, onEdit, editLabel = 'edit lab', onDelete, jboard = false, jboardLabel = 'allow j-board to edit', onJboard, rsvps = true, onRsvps, onClose }) {
 	const ref = useRef(null)
 
 	useEffect(() => {
@@ -239,10 +239,10 @@ export function CardMenu({ title, onPreview, previewLabel = 'preview lab', onQui
 			)}
 			{onEdit && (
 				<button type="button" role="menuitem" onClick={onEdit} className={`${MENU_ITEM} text-black hover:bg-cream`}>
-					edit lab
+					{editLabel}
 				</button>
 			)}
-			{onJboard && <MenuSwitch label="allow j-board to edit" on={jboard} tint="bg-[#D6488F]" onClick={onJboard} />}
+			{onJboard && <MenuSwitch label={jboardLabel} on={jboard} tint="bg-[#D6488F]" onClick={onJboard} />}
 			{onRsvps && <MenuSwitch label="accepting rsvps" on={rsvps} tint="bg-green-dark" onClick={onRsvps} />}
 			{onDelete && (
 				<>

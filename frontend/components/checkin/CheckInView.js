@@ -3,7 +3,7 @@
 import usePoll from '@/lib/usePoll'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { canChange, keepsBooks } from '@/lib/roles'
-import { useRole } from '@/lib/session'
+import { useCurrentUser, useRole } from '@/lib/session'
 import DashboardShell from '@/components/dashboards/DashboardShell'
 import { BackButton, metaLine, useDesignZoom } from '@/components/labs/LabViewParts'
 import QrScanner from '@/components/checkin/QrScanner'
@@ -764,7 +764,10 @@ function PaymentDueSetting({ kind, item, readOnly, onSaved }) {
 	)
 }
 
-function PaymentsPopup({ kind, item, title, payments: all, rentals = false, readOnly, onChange, onDueSaved, onClose }) {
+// `me` is whoever's looking: their own payment (j-board signed up for an
+// event they run the door of) is someone else's to review,
+// so it gets a note where the buttons go — the API refuses it regardless.
+function PaymentsPopup({ kind, item, title, payments: all, rentals = false, readOnly, me = null, onChange, onDueSaved, onClose }) {
 	const [tab, setTab] = useState('fee')
 	const payments = rentals ? all.filter(PAYMENT_TABS.find((one) => one.key === tab).has) : all
 	// only a lab or a members-only event takes payment, so only they have a
@@ -875,7 +878,17 @@ function PaymentsPopup({ kind, item, title, payments: all, rentals = false, read
 											</div>
 										</div>
 									</div>
-									<ReviewButtons payment={payment} onDone={onChange} readOnly={readOnly} noDue={Boolean(item?.noPaymentDue)} />
+									{payment.memberId === me ? (
+										<p className="
+											font-vietnam
+											text-sm
+											text-black/45
+										">
+											yours, someone else reviews it
+										</p>
+									) : (
+										<ReviewButtons payment={payment} onDone={onChange} readOnly={readOnly} noDue={Boolean(item?.noPaymentDue)} />
+									)}
 								</li>
 							))}
 						</ul>
@@ -897,6 +910,12 @@ export default function CheckInView({ kind, id }) {
 	const changes = canChange(role)
 	// the treasurer and admin: payments to approve, and the grey $ to undo
 	const books = keepsBooks(role)
+	// J-board never runs the door on themselves: their own row (they're
+	// signed up — on an event open to j-board, see jboardDoor in
+	// lib/roles.js) shows no buttons. The API refuses them too
+	// (refuseSelf in src/routes/roster.js).
+	const me = useCurrentUser().id
+	const acts = (row) => changes && !(role === 'jboard' && row.memberId === me)
 	const zoom = useDesignZoom()
 	// the accepted payments' names, for the dues popup's "paid how?"
 	const [methods, setMethods] = useState([])
@@ -1509,7 +1528,7 @@ export default function CheckInView({ kind, id }) {
 										items-center
 										gap-[8px]
 									">
-										{changes && <RowButton
+										{acts(row) && <RowButton
 											tone={row.offerSentAt ? 'blue-sent' : 'blue'}
 											label={row.offerSentAt
 												? `Offer sent to ${fullName(row)} ${ago(row.offerSentAt)}. Send again`
@@ -1532,11 +1551,11 @@ export default function CheckInView({ kind, id }) {
 								">
 									<DuesMark
 										row={row}
-										onSettle={changes ? () => act(row.memberId, 'dues') : undefined}
+										onSettle={acts(row) ? () => act(row.memberId, 'dues') : undefined}
 										onUndo={books ? () => setUndoing(row) : undefined}
 										disabled={busy.has(row.memberId)}
 									/>
-									{changes && <>
+									{acts(row) && <>
 										<RowButton
 											tone="green"
 											label={`Check in ${fullName(row)}`}
@@ -1575,7 +1594,7 @@ export default function CheckInView({ kind, id }) {
 										onUndo={books ? () => setUndoing(row) : undefined}
 										disabled={busy.has(row.memberId)}
 									/>
-									{changes && <RowButton
+									{acts(row) && <RowButton
 										tone="red"
 										label={`Undo ${fullName(row)}'s check-in`}
 										onClick={() => act(row.memberId, 'uncheck')}
@@ -1604,7 +1623,7 @@ export default function CheckInView({ kind, id }) {
 									gap-[10px]
 								">
 									<DuesMark row={row} />
-									{changes && <>
+									{acts(row) && <>
 										<RowButton
 											tone="yellow"
 											label={`Offer ${fullName(row)} a spot`}
@@ -1652,6 +1671,7 @@ export default function CheckInView({ kind, id }) {
 					payments={waitingPayments}
 					rentals={kind === 'lab'}
 					readOnly={!changes}
+					me={me}
 					onChange={async () => {
 						await loadPayments()
 						await loadRoster()

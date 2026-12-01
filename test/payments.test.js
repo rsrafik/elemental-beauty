@@ -66,7 +66,9 @@ after(async () => {
 })
 
 let counter = 0
-async function person(role) {
+// a j-board member's teams, for the stand-in auth middleware in as()
+const teamsOf = new Map()
+async function person(role, jboardTeams = []) {
     const n = counter++
     const user = await prisma.user.create({
         data: {
@@ -77,10 +79,11 @@ async function person(role) {
             lastName: `P${n}`,
             emailVerified: true,
             waiverSigned: true,
-            member: { create: { role } }
+            member: { create: { role, jboardTeams } }
         }
     })
     made.users.push(user.userId)
+    teamsOf.set(user.userId, jboardTeams)
     return user.userId
 }
 
@@ -104,7 +107,7 @@ async function fill(labId, waiting) {
 async function as(userId, role, mount, run) {
     const app = express()
     app.use(express.json({ limit: '15mb' }))
-    app.use((req, res, next) => { req.userId = userId; req.role = role; next() })
+    app.use((req, res, next) => { req.userId = userId; req.role = role; req.jboardTeams = teamsOf.get(userId) ?? []; next() })
     app.use('/', routes[mount])
     const server = app.listen(0)
     try {
@@ -1196,4 +1199,89 @@ test('a check-in page’s version moves when its roster or payments change, and 
     const after = versionOf('lab', labId)
     await prisma.memberLab.update({ where: { memberId_labId: { memberId: member, labId } }, data: { attendanceStatus: 'attended' } })
     assert.notEqual(versionOf('lab', labId), after)
+})
+
+test('"allow j-board access": any j-board member runs the door of an event they’re signed up for, but never on themselves', { skip }, async () => {
+    const jwt = (await import('jsonwebtoken')).default
+    const method = await aMethod()
+    const officer = await person('officer')
+    const comms = await person('jboard', ['communication'])
+    const formula = await person('jboard', ['formula'])
+    const member = await person('member')
+    const row = await prisma.event.create({
+        data: { title: `${tag} event ${made.events.length}`, type: 'social', track: 'members', date: new Date(DAY), startTime: '18:00', nonmemberPrice: 5 }
+    })
+    made.events.push(row.eventId)
+    const eventId = row.eventId
+    for (const memberId of [comms, formula, member]) {
+        await prisma.memberEvent.create({ data: { memberId, eventId } })
+    }
+    const roster = (who, role) => as(who, role, 'events', async (base) => (await fetch(`${base}/${eventId}/roster`)).status)
+
+    // off: signed up means it isn't theirs to run, whatever their team
+    assert.equal(await roster(comms, 'jboard'), 403)
+
+    // only officers and up flip it — not j-board
+    await as(comms, 'jboard', 'events', async (base) => {
+        assert.equal((await send(`${base}/${eventId}/jboard-access`, 'PUT', { allowed: true })).status, 403)
+    })
+    await as(officer, 'officer', 'events', async (base) => {
+        assert.equal((await send(`${base}/${eventId}/jboard-access`, 'PUT', { allowed: 'yes' })).status, 400)
+        assert.equal((await send(`${base}/${eventId}/jboard-access`, 'PUT', { allowed: true })).status, 200)
+    })
+
+    // on: every j-board member's, whatever their team — not a member's
+    assert.equal(await roster(comms, 'jboard'), 200)
+    assert.equal(await roster(formula, 'jboard'), 200)
+    assert.equal(await roster(member, 'member'), 403)
+    await as(formula, 'jboard', 'events', async (base) => {
+        assert.equal((await send(`${base}/${eventId}/roster`, 'POST', { action: 'checkin', memberId: formula, dues: 'waive' })).status, 403)
+    })
+
+    await as(comms, 'jboard', 'events', async (base) => {
+        // someone else: the door asks after their dues, as it would anyone's
+        const other = await send(`${base}/${eventId}/roster`, 'POST', { action: 'checkin', memberId: member })
+        assert.equal(other.status, 202)
+        assert.equal((await other.json()).code, 'DUES_UNPAID')
+        // themselves: not by the tick, their own $, the list, or their own QR
+        for (const body of [
+            { action: 'checkin', memberId: comms, dues: 'waive' },
+            { action: 'dues', memberId: comms, dues: 'paid' },
+            { action: 'remove', memberId: comms }
+        ]) {
+            assert.equal((await send(`${base}/${eventId}/roster`, 'POST', body)).status, 403, body.action)
+        }
+        const qrToken = jwt.sign({ id: comms }, process.env.QR_SECRET)
+        assert.equal((await send(`${base}/${eventId}/checkin`, 'POST', { qrToken, dues: 'waive' })).status, 403)
+        // the list says they still owe — what puts "pay" under their rsvp
+        const listed = (await json(base)).find((event) => event.eventId === eventId)
+        assert.equal(listed.jboardAccess, true)
+        assert.equal(listed.dues.price, 5)
+    })
+    assert.equal((await prisma.memberEvent.findUnique({ where: { memberId_eventId: { memberId: comms, eventId } } })).attendanceStatus, 'rsvped')
+
+    // their payment for it is someone else's to look at
+    let payment
+    await as(comms, 'jboard', 'payments', async (base) => {
+        payment = await (await send(base, 'POST', { kind: 'fee', eventId, methodId: method.methodId, reference: '#C1', screenshot: QR })).json()
+        assert.equal((await send(`${base}/${payment.paymentId}/approve`, 'POST')).status, 403)
+        assert.equal((await send(`${base}/${payment.paymentId}/send-back`, 'POST', { reason: 'x' })).status, 403)
+        assert.equal((await send(`${base}/${payment.paymentId}/reject`, 'POST')).status, 403)
+    })
+    assert.equal((await prisma.memberPayment.findUnique({ where: { paymentId: payment.paymentId } })).status, 'pending')
+    await as(officer, 'officer', 'payments', async (base) => {
+        assert.equal((await send(`${base}/${payment.paymentId}/approve`, 'POST')).status, 200)
+    })
+
+    // paid for: nothing owed on the list any more, so no "pay"
+    await as(comms, 'jboard', 'events', async (base) => {
+        assert.equal((await json(base)).find((event) => event.eventId === eventId).dues, null)
+    })
+
+    // off again: back to the member's page
+    await as(officer, 'officer', 'events', async (base) => {
+        assert.equal((await send(`${base}/${eventId}/jboard-access`, 'PUT', { allowed: false })).status, 200)
+    })
+    assert.equal(await roster(comms, 'jboard'), 403)
+    assert.equal(await roster(formula, 'jboard'), 403)
 })

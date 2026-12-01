@@ -467,6 +467,12 @@ model Event {
   paymentDueOverride DateTime? @map("payment_due_override") @db.Timestamptz()
   // "no due date", as a lab's
   noPaymentDue Boolean @default(false) @map("no_payment_due")
+  // "allow j-board access", in its dots menu on /events (officers, the
+  // treasurer and admins only). On, and j-board keep its check-in page even
+  // once they've signed up for it — off, a j-board attendee gets the member's
+  // page. They still can't check themselves in or settle their own payment
+  // (see jboardDoor in src/routes/roster.js).
+  jboardAccess Boolean @default(false) @map("jboard_access")
   // when its payment due date was enforced, as a lab's (src/payments.js)
   paymentsDueSweptAt DateTime? @map("payments_due_swept_at") @db.Timestamptz()
   // the day-before reminder, same as a lab's (src/reminders.js)

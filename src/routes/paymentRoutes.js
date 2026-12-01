@@ -438,6 +438,15 @@ router.get('/', async (req, res) => {
     }
 })
 
+// Nobody reviews a payment they sent themselves — j-board run the door of an
+// event they're signed up for when it allows them (jboardDoor in
+// src/routes/roster.js), and their own payment for it is someone else's to
+// look at. Thrown inside the routes below.
+const OWN_PAYMENT = 'That’s your own payment. Someone else has to review it'
+const refuseOwn = (req, payment) => {
+    if (payment.memberId === req.userId) { throw Object.assign(new Error(OWN_PAYMENT), { status: 403 }) }
+}
+
 router.post('/:id/approve', async (req, res) => {
     if (!runsDoor(req)) { return res.status(403).json({ message: 'Only officers and up can approve a payment' }) }
     const paymentId = parseInt(req.params.id)
@@ -446,6 +455,7 @@ router.post('/:id/approve', async (req, res) => {
         const approved = await prisma.$transaction(async (tx) => {
             const payment = await tx.memberPayment.findUnique({ where: { paymentId }, include: PAYMENT_INCLUDE })
             if (!payment) { throw Object.assign(new Error('Payment not found'), { status: 404 }) }
+            refuseOwn(req, payment)
             return approvePayment(tx, payment, req.userId)
         })
         res.json(shape(approved, { withMember: true }))
@@ -469,6 +479,7 @@ router.post('/:id/send-back', async (req, res) => {
     try {
         const payment = await prisma.memberPayment.findUnique({ where: { paymentId }, include: PAYMENT_INCLUDE })
         if (!payment) { return res.status(404).json({ message: 'Payment not found' }) }
+        if (payment.memberId === req.userId) { return res.status(403).json({ message: OWN_PAYMENT }) }
         if (payment.status !== 'pending') { return res.status(409).json({ message: 'Only a pending payment can be sent back' }) }
         const rejected = await prisma.memberPayment.update({
             where: { paymentId },
@@ -499,6 +510,7 @@ router.post('/:id/reject', async (req, res) => {
         const declined = await prisma.$transaction(async (tx) => {
             const payment = await tx.memberPayment.findUnique({ where: { paymentId }, include: PAYMENT_INCLUDE })
             if (!payment) { throw Object.assign(new Error('Payment not found'), { status: 404 }) }
+            refuseOwn(req, payment)
             return declinePayment(tx, payment, reason)
         })
         const at = itemOf(declined)
