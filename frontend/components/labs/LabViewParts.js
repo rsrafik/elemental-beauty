@@ -55,14 +55,21 @@ export function useDesignZoom() {
 	return Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, ((width - SHELL_W) / DESIGN_W) * SCALE))
 }
 
+// The zoom the page is drawn at, for something inside that has to know it —
+// the pay card, which won't be drawn smaller than its own size (PaySection's
+// `Readable`). 1 outside a Scaled or FitScaled.
+export const PageZoom = createContext(1)
+
 // CSS `zoom` rather than a transform: it re-lays the content out at the new
 // size, so text stays crisp and the scroll column scrolls the real height.
 export function Scaled({ className = '', children }) {
 	const zoom = useDesignZoom()
 	return (
-		<div className={className} style={{ zoom }}>
-			{children}
-		</div>
+		<PageZoom.Provider value={zoom}>
+			<div className={className} style={{ zoom }}>
+				{children}
+			</div>
+		</PageZoom.Provider>
 	)
 }
 
@@ -78,10 +85,13 @@ export function Scaled({ className = '', children }) {
 // description and what the pay card is showing. It's re-measured whenever
 // either changes size (ResizeObserver) or the window does.
 //
-// Something inside can say it's meant to run long instead (FitScroll): the
-// pay card, once its QR codes are too many for one row and wrap into a grid.
-// Then it stays at the width's zoom and the page column scrolls — the
-// sidebar doesn't.
+// It only takes a little off: past FIT_SHRINK of the width's zoom (or below
+// MIN_ZOOM) the words get too small to read, so a page that would need more
+// than that — a long description — stays at the width's zoom and the page
+// column scrolls instead.
+//
+// Something inside can say it's meant to run long too (FitScroll): the pay
+// card, which is a form to fill in and is never shrunk to fit.
 //
 // The zoom only moves when it'd move by more than FIT_STEP. A zoom changes how
 // wide each line is, so how lines wrap, so how tall the page is: just at the
@@ -89,7 +99,7 @@ export function Scaled({ className = '', children }) {
 // fit zooms it down, the word fits back, the page is shorter, the fit zooms it
 // up — and the page flickers between the two for good. A step that small
 // isn't worth taking anyway.
-const FIT_FLOOR = 0.55
+const FIT_SHRINK = 0.85
 const FIT_STEP = 0.02
 
 // Inside a FitScaled: call with true to let the page scroll rather than
@@ -120,8 +130,11 @@ export function FitScaled({ className = '', children }) {
 			// the last one left it
 			const natural = el.getBoundingClientRect().height / current
 			if (!natural) return
-			const wanted = Math.max(FIT_FLOOR, room / natural)
+			const wanted = room / natural
+			const floor = Math.max(MIN_ZOOM, zoom * FIT_SHRINK)
 			setFit((previous) => {
+				// too far to shrink: scroll at the width's zoom instead
+				if (wanted < floor) return null
 				const target = Math.min(wanted, zoom)
 				if (Math.abs(target - (previous ?? zoom)) < FIT_STEP) return previous
 				return target < zoom ? target : null
@@ -133,11 +146,14 @@ export function FitScaled({ className = '', children }) {
 		return () => observer.disconnect()
 	}, [zoom])
 
+	const shown = scrolls ? zoom : fit ?? zoom
 	return (
 		<FitScroll.Provider value={setScrolls}>
-			<div ref={box} className={className} style={{ zoom: scrolls ? zoom : fit ?? zoom }}>
-				{children}
-			</div>
+			<PageZoom.Provider value={shown}>
+				<div ref={box} className={className} style={{ zoom: shown }}>
+					{children}
+				</div>
+			</PageZoom.Provider>
 		</FitScroll.Provider>
 	)
 }

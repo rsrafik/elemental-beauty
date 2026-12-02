@@ -4,7 +4,7 @@ import { useContext, useEffect, useRef, useState } from 'react'
 import { payments as paymentsApi } from '@/lib/api'
 import { useSession } from '@/lib/session'
 import { RECEIPT_MAX, shrinkImage } from '@/lib/images'
-import { FitScroll } from '@/components/labs/LabViewParts'
+import { FitScroll, PageZoom } from '@/components/labs/LabViewParts'
 import StoredImage from '@/components/StoredImage'
 
 // Paying the club before you come, for a member who hasn't paid the year's
@@ -29,14 +29,21 @@ import StoredImage from '@/components/StoredImage'
 //   hideDue   the due date's said above it already (PayToHold's card)
 //   notice    a card to set over it, at its width (PayToHold)
 //
-// On a wide screen the card widens to fit every QR code in one row beside the
-// form (see `wide`). Past what the page has room for they wrap into a grid,
-// the card grows taller, and the page scrolls rather than shrinking to fit
-// (FitScroll, in LabViewParts).
+// It's never drawn smaller than its own size (Readable): the page around it
+// zooms down on a narrow laptop, and a form at 80% is too small to fill in.
+// And the page never shrinks to fit it in the window (FitScroll, in
+// LabViewParts) — with a long description that took it down to half size; the
+// page scrolls instead.
 //
-// On a lab's page there's a second card on its right (under it, narrower):
-// renting goggles (GoggleCard) — for anyone signed up, VIP and staff too, so
-// it's there even when there's nothing else to pay.
+// How it's laid out goes by how wide the card itself comes out, not the
+// screen (container queries): the QR codes and the form sit side by side when
+// they fit on one line, and the form goes under the codes when they don't
+// (see the form). The card widens to fit every QR code in one row beside the
+// form (see `wide`), never past the column.
+//
+// On a lab's page there's a second card on its right, when there's room for
+// both (under it, otherwise): renting goggles (GoggleCard) — for anyone signed
+// up, VIP and staff too, so it's there even when there's nothing else to pay.
 //
 // Draws nothing for someone with nothing to pay here — paid up, staff, or a
 // lab with no price and no dues set — and no goggles to rent.
@@ -189,12 +196,39 @@ function Status({ payment, noun, duesOnly = false, nextDue = null }) {
 const CODE_W = 112
 const CODE_GAP = 32
 const FORM_MIN = 320
-// the goggle card beside it (lg:w-[340px] on it), and the gap between
+// the goggle card beside it (w-[340px] on it), and the gap between
 const GOGGLES_W = 340
 const CARD_GAP = 20
 
 // a white card the way the analytics cards are
 const CARD = 'rounded-[16px] bg-white p-6 shadow-[0_0_20px_rgba(0,0,0,0.15)]'
+
+// The pay card's wrapper: zoomed back up to its own size when the page around
+// it is drawn smaller (PageZoom), and left alone when the page is drawn
+// bigger. It's also the container the card's layout asks how wide it is.
+function Readable({ className = '', style = {}, children }) {
+	const page = useContext(PageZoom)
+	return (
+		<div
+			className={`@container ${className}`}
+			style={page < 1 ? { ...style, zoom: 1 / page } : style}
+		>
+			{children}
+		</div>
+	)
+}
+
+// Inside a page that fits itself to the window (FitScaled): let it scroll
+// while the pay card's up, rather than shrinking it to fit.
+function LetPageScroll() {
+	const fitScroll = useContext(FitScroll)
+	useEffect(() => {
+		if (!fitScroll) return
+		fitScroll(true)
+		return () => fitScroll(false)
+	}, [fitScroll])
+	return null
+}
 
 // `onSent` runs once a payment's been sent (or fixed): sending one holds their
 // spot (and takes one they were offered), so the page re-reads.
@@ -210,8 +244,6 @@ export default function PaySection({ place = {}, noun = 'lab', duesOnly = false,
 	// the pending payment being fixed, when "edit" is open
 	const [editing, setEditing] = useState(null)
 	const picker = useRef(null)
-	const codes = useRef(null)
-	const fitScroll = useContext(FitScroll)
 	const key = JSON.stringify(place)
 
 	// A payment that was sent back (or taken back) opens the form on what they
@@ -247,28 +279,6 @@ export default function PaySection({ place = {}, noun = 'lab', duesOnly = false,
 		if (nowVip) refresh()
 	}, [nowVip, refresh])
 
-	// Once the QR codes wrap onto a second row the page is let scroll, not
-	// shrunk to fit (FitScroll). Checked whenever the row changes size.
-	useEffect(() => {
-		if (!fitScroll) return
-		const list = codes.current
-		if (!list) {
-			fitScroll(false)
-			return
-		}
-		const check = () => {
-			const items = list.children
-			fitScroll(items.length > 1 && items[items.length - 1].offsetTop > items[0].offsetTop)
-		}
-		check()
-		const observer = new ResizeObserver(check)
-		observer.observe(list)
-		return () => {
-			observer.disconnect()
-			fitScroll(false)
-		}
-	}, [fitScroll, options, editing])
-
 	if (!options) return null
 	// the spot's payments — a goggle rental has its own card
 	const latest = options.payments.find((payment) => payment.kind !== 'goggles') ?? null
@@ -296,9 +306,10 @@ export default function PaySection({ place = {}, noun = 'lab', duesOnly = false,
 	const alone = (content = null) => goggles
 		? (
 			<AloneFrame>
+				<LetPageScroll />
 				{notice}
 				{content}
-				{goggles}
+				<div className="w-full max-w-[340px]">{goggles}</div>
 			</AloneFrame>
 		)
 		: content
@@ -402,11 +413,11 @@ export default function PaySection({ place = {}, noun = 'lab', duesOnly = false,
 
 	return (
 		// the notice and the card share one width
-		<div
+		<Readable
 			className={`
 				mt-6
 				w-full
-				${duesOnly ? 'max-w-[720px]' : 'max-w-[720px] lg:max-w-(--pay-w)'}
+				${duesOnly ? 'max-w-[720px]' : 'max-w-(--pay-w)'}
 				mx-auto
 				flex
 				flex-col
@@ -414,14 +425,16 @@ export default function PaySection({ place = {}, noun = 'lab', duesOnly = false,
 			`}
 			style={side ? { '--pay-w': `${wide}px` } : undefined}
 		>
+		<LetPageScroll />
 		{notice}
-		{/* the pay card, and a lab's goggle card on its right (under it,
-		    narrower) */}
+		{/* the pay card, and a lab's goggle card on its right when there's
+		    room for both side by side (1080px: the pay card's 720 and the
+		    goggle card's 340), under it when not */}
 		<div className="
 			flex
 			flex-col
-			lg:flex-row
-			lg:items-stretch
+			@min-[1080px]:flex-row
+			@min-[1080px]:items-stretch
 			gap-5
 		">
 		{/* on a lab's or event's page it's a card of its own, the way the
@@ -429,9 +442,10 @@ export default function PaySection({ place = {}, noun = 'lab', duesOnly = false,
 		    from the page's own text above it. /vip is nothing but this, so it
 		    isn't. */}
 		<section className={`
+			@container
 			w-full
 			min-w-0
-			lg:flex-1
+			@min-[1080px]:flex-1
 			text-left
 			${duesOnly ? '' : CARD}
 		`}>
@@ -593,28 +607,32 @@ export default function PaySection({ place = {}, noun = 'lab', duesOnly = false,
 							</span>
 						</p>
 
-						{/* On a wide screen in its card, the QR codes and the form sit
-						    side by side — the QR codes on the left, the three fields
-						    stacked on the right — so the card is wide and short
-						    enough for the whole page to fit the window. Narrower, and
-						    on /vip, the form goes under the codes. */}
+						{/* In a lab's or event's card the QR codes and the form
+						    share a line when they fit on one — the codes on the
+						    left, the three fields stacked on the right — and the
+						    form wraps under the codes when they don't, its fields
+						    then side by side. Goes by the card's own width, not
+						    the screen's. On /vip the form is always under them. */}
 						<div className={side ? `
-							lg:grid
-							lg:grid-cols-[auto_minmax(320px,1fr)]
-							lg:items-center
-							lg:gap-8
+							flex
+							flex-wrap
+							items-center
+							justify-center
+							gap-x-8
+							gap-y-1
 						` : ''}>
 							{/* the QR codes, side by side and centred across the section,
 							    the same gap between each — more than fit wrap onto a
 							    second row, still centred */}
-							<ul ref={codes} className="
+							<ul className={`
 								flex
 								flex-wrap
 								justify-center
 								gap-x-8
 								gap-y-4
 								pb-1
-							">
+								${side ? 'flex-[1_1_auto] min-w-0' : ''}
+							`}>
 								{options.methods.map((method) => (
 									<li
 										key={method.methodId}
@@ -667,14 +685,15 @@ export default function PaySection({ place = {}, noun = 'lab', duesOnly = false,
 								))}
 							</ul>
 
-							<div className="min-w-0">
+							{/* its own container: the fields go three across once it's
+							    wide enough for that (when it's on a line of its own) */}
+							<div className={side ? '@container min-w-0 flex-[1_1_320px] max-w-full' : 'min-w-0'}>
 								<div className={`
 									mt-3
 									grid
 									grid-cols-1
 									gap-2.5
-									${duesOnly ? 'sm:grid-cols-2' : 'sm:grid-cols-3'}
-									${side ? 'lg:mt-0 lg:grid-cols-1' : ''}
+									${duesOnly ? 'sm:grid-cols-2' : '@min-[560px]:grid-cols-3'}
 								`}>
 									<Dropdown
 										value={methodId}
@@ -793,7 +812,7 @@ export default function PaySection({ place = {}, noun = 'lab', duesOnly = false,
 		</section>
 		{goggles}
 		</div>
-		</div>
+		</Readable>
 	)
 }
 
@@ -805,7 +824,7 @@ export default function PaySection({ place = {}, noun = 'lab', duesOnly = false,
 // lg:pb-[26px]), which the -26px under this hands back.
 function AloneFrame({ children }) {
 	return (
-		<div className="
+		<Readable className="
 			mt-6
 			lg:mt-[30px]
 			lg:-mb-[26px]
@@ -818,7 +837,7 @@ function AloneFrame({ children }) {
 			gap-5
 		">
 			{children}
-		</div>
+		</Readable>
 	)
 }
 
@@ -862,8 +881,8 @@ function GoggleCard({ goggles, rentals, methods, place, onSent }) {
 		return (
 			<section className={`
 				w-full
-				lg:w-[340px]
-				lg:shrink-0
+				@min-[1080px]:w-[340px]
+				@min-[1080px]:shrink-0
 				min-h-[180px]
 				flex
 				flex-col
@@ -938,9 +957,10 @@ function GoggleCard({ goggles, rentals, methods, place, onSent }) {
 
 	return (
 		<section className={`
+			@container
 			w-full
-			lg:w-[340px]
-			lg:shrink-0
+			@min-[1080px]:w-[340px]
+			@min-[1080px]:shrink-0
 			text-left
 			${CARD}
 		`}>
@@ -1020,10 +1040,13 @@ function GoggleCard({ goggles, rentals, methods, place, onSent }) {
 			)}
 
 			{showForm && methods.length > 0 && (
+				// the two fields side by side once the card's wide (under the pay
+				// card, rather than beside it)
 				<form onSubmit={submit} className="
 					mt-3
 					grid
 					gap-2.5
+					@min-[560px]:grid-cols-2
 				">
 					<Dropdown
 						value={methodId}
@@ -1045,6 +1068,7 @@ function GoggleCard({ goggles, rentals, methods, place, onSent }) {
 						className={FIELD}
 					/>
 					<div className="
+						@min-[560px]:col-span-2
 						flex
 						items-center
 						justify-between
