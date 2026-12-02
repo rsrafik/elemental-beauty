@@ -316,6 +316,21 @@ export function ledgerSource({ name, what, reference, method }) {
     return [name, what, reference && `#${reference}`, method].filter(Boolean).join(' — ')
 }
 
+// The other way: the platform and transaction id back out of a ledger row's
+// title, for the check-in page's grey $ to show how an entry was paid. Read
+// from the end, since the name and the title come first and either could be
+// anything: the last part is the platform when it's one of `methods` (the
+// accepted payments' titles, and 'Cash'), and the part before it the
+// transaction id when it starts with '#'. Either is null when nobody said.
+export function readLedgerSource(source, methods) {
+    const parts = String(source ?? '').split(' — ')
+    let method = null
+    let reference = null
+    if (parts.length > 2 && methods.includes(parts[parts.length - 1])) method = parts.pop()
+    if (parts.length > 2 && parts[parts.length - 1].startsWith('#')) reference = parts.pop().slice(1)
+    return { method, reference }
+}
+
 // What checking `link` (their member_lab / member_event row) into a lab or
 // event dated `day` asks for — duesOwed, unless they've already paid the entry
 // or been waived for this one (its doorPayment, set ahead of time from the

@@ -29,7 +29,7 @@ import { Popup } from '@/components/labs/LabViewParts'
 //                      (not by a check-in): the same answers, settled now so
 //                      the check-in doesn't ask, and "cancel" for "wait"
 
-const FIELD = `
+export const FIELD = `
 	w-full
 	min-w-0
 	rounded-full
@@ -48,7 +48,7 @@ const FIELD = `
 // A select with its chevron drawn rather than the browser's: the native one
 // sits hard against the right edge, this one is inset by the same 16px as the
 // text on the left.
-function Dropdown({ children, ...props }) {
+export function Dropdown({ children, ...props }) {
 	return (
 		<div className="
 			relative
@@ -83,7 +83,7 @@ function Dropdown({ children, ...props }) {
 }
 
 // the small word over each of the "how it was paid" fields
-const OPTIONAL = `
+export const OPTIONAL = `
 	block
 	mb-1
 	pl-4
@@ -92,7 +92,7 @@ const OPTIONAL = `
 	text-black/45
 `
 
-const money = (amount) => Number(amount).toLocaleString('en-US', { style: 'currency', currency: 'USD' })
+export const money = (amount) => Number(amount).toLocaleString('en-US', { style: 'currency', currency: 'USD' })
 
 const TONE = {
 	waive: 'bg-[#EBD24A] text-white',
@@ -101,7 +101,7 @@ const TONE = {
 	fee: 'bg-blue-light text-blue-med',
 }
 
-function Choice({ tone, onClick, disabled, children }) {
+export function Choice({ tone, onClick, disabled, children }) {
 	return (
 		<button
 			type="button"

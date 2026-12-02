@@ -3,9 +3,9 @@ import requireRole, { denyRole } from '../middleware/requireRole.js'
 import { OFF_WAITLIST, confirmationDraft, expireOffers, lockParent, offerNext, sendConfirmations, sendOffer } from '../offers.js'
 import { readDraft } from '../emailDrafts.js'
 import { emailAll, readMessage } from '../emailAll.js'
-import { log } from '../activity.js'
+import { log, fullName } from '../activity.js'
 import { csvCell } from '../csv.js'
-import { DUES_ANSWERS, DUES_EXEMPT, asksDues, doorOwed, duesAnswerProblem, duesUnpaid, readPaidBy, schoolYearOf, settleDues } from '../dues.js'
+import { DUES_ANSWERS, DUES_EXEMPT, asksDues, doorOwed, duesAnswerProblem, duesOwed, duesUnpaid, ledgerSource, readLedgerSource, readPaidBy, schoolYearOf, settleDues } from '../dues.js'
 import { clubToday } from '../clubTime.js'
 import { lastSends, recordSend } from '../emailSends.js'
 import { PARENT_SELECT } from '../payable.js'
@@ -36,6 +36,16 @@ import { PAYMENT_INCLUDE, enforcePaymentRules, keepsBooks, notifyDoorUndone, not
 //               for this one is taken back (a paid one's income row with it);
 //               a paid one is emailed to disregard it, a waived one isn't
 //               emailed at all — see src/payments.js
+//     change-dues  the same grey $, changing how it was settled rather than
+//               taking it back: `dues` ('paid' | 'fee' | 'waive') with
+//               `method` and `reference`. Another answer swaps it (the old
+//               income row out, the new one in — fee to waive takes the
+//               money out of the income, waive to fee puts it in); the same
+//               'fee' again re-titles its income row with the new platform
+//               and transaction id. They stay admitted, and nobody's emailed.
+//               Sent without `dues`: { schoolYear, amount, price }, what each
+//               answer would come to, for the popup. Treasurer or admin, like
+//               undo-dues
 //     uncheck   attended -> rsvped, points taken back (the x on checked in)
 //     admit     waitlisted -> offered, seat or no seat — an officer at the
 //               door can overrule the cap (the yellow button). The spot's
@@ -233,13 +243,23 @@ export function mountRoster(router, kind) {
                 select: {
                     memberId: true, attendanceStatus: true, waitlistedAt: true,
                     offerSentAt: true, confirmSentAt: true, confirmBy: true, confirmedAt: true,
-                    doorPayment: true, ...USER_SELECT
+                    doorPayment: true, ...USER_SELECT,
+                    // how a paid entry was paid: its income row, and the
+                    // payment they sent in for it, if that's where it came from
+                    doorTransaction: {
+                        select: { amount: true, source: true, payment: { select: { methodTitle: true, reference: true } } }
+                    }
                 }
             })
+            // the platforms a door payment's title can name (DuesPopup offers
+            // these and 'Cash')
+            const methods = rows.some((row) => row.doorTransaction)
+                ? [...(await prisma.paymentMethod.findMany({ select: { title: true } })).map((m) => m.title), 'Cash']
+                : []
 
             const { asks, settled, pending } = await standings(item, rows.map((row) => row.memberId))
 
-            res.json(rows.map(({ member, doorPayment, ...row }) => {
+            res.json(rows.map(({ member, doorPayment, doorTransaction, ...row }) => {
                 // null for a role that never pays (DUES_EXEMPT)
                 const duesPaid = DUES_EXEMPT.includes(member.role) ? null : settled.has(row.memberId)
                 return {
@@ -266,6 +286,18 @@ export function mountRoster(router, kind) {
                     // the entry paid ('fee') or waived ('waive') for this one —
                     // the page's grey $
                     doorPayment,
+                    // and how, for a paid one: what came in, by which platform
+                    // and transaction id (null where nobody said), and whether
+                    // they sent it in themselves rather than paying at the door
+                    doorPaid: doorTransaction
+                        ? {
+                            amount: Number(doorTransaction.amount),
+                            ...(doorTransaction.payment
+                                ? { method: doorTransaction.payment.methodTitle, reference: doorTransaction.payment.reference }
+                                : readLedgerSource(doorTransaction.source, methods)),
+                            sentIn: Boolean(doorTransaction.payment)
+                        }
+                        : null,
                     // the door would ask them — the page's $ to settle it early
                     owesDues: asks && duesPaid === false && !doorPayment,
                     // they've sent a payment in for it that's waiting
@@ -602,6 +634,68 @@ export function mountRoster(router, kind) {
                 return
             }
 
+            if (action === 'change-dues') {
+                if (!keepsBooks(req)) {
+                    return res.status(403).json({ message: 'Only the treasurer or an admin can change a payment' })
+                }
+                if (!existing.doorPayment) { return res.status(409).json({ message: 'Nothing’s been paid or waived for this one' }) }
+                const { dues } = req.body
+                if (dues !== undefined && !DUES_ANSWERS.includes(dues)) {
+                    return res.status(400).json({ message: `dues must be one of: ${DUES_ANSWERS.join(', ')}` })
+                }
+                if (dues === 'waive' && existing.doorPayment === 'waive') {
+                    return res.status(409).json({ message: 'It’s already waived' })
+                }
+                const day = row.date?.toISOString().slice(0, 10)
+                // what they'd owe with nothing settled — duesOwed, not
+                // doorOwed, which says nothing once there's a doorPayment
+                const owed = await duesOwed(prisma, memberId, day, row.nonmemberPrice)
+                if (!owed) { return res.status(409).json({ message: 'They don’t owe anything for this one any more' }) }
+                // no answer yet: what each answer would cost, for the popup
+                if (dues === undefined) {
+                    return res.json({ schoolYear: owed.schoolYear, amount: owed.amount, price: owed.price })
+                }
+                const problem = duesAnswerProblem(owed, dues)
+                if (problem) { return res.status(400).json({ message: problem }) }
+                const paidBy = readPaidBy(req.body)
+                const item = { kind: kindName, id: parentId, title: row.title }
+
+                // paid entry again: the same money, only how it came in changes
+                if (dues === 'fee' && existing.doorPayment === 'fee' && existing.doorTransactionId != null) {
+                    // (the swap below logs itself: taken back, then paid or waived)
+                    await prisma.$transaction(async (tx) => {
+                        const ledger = await tx.transaction.findUnique({ where: { transactionId: existing.doorTransactionId }, include: { payment: true } })
+                        await tx.transaction.update({
+                            where: { transactionId: existing.doorTransactionId },
+                            data: { source: ledgerSource({ name: fullName(owed.user), what: row.title, ...paidBy }) }
+                        })
+                        // one they sent in themselves keeps its own record in step
+                        if (ledger?.payment && (paidBy.method || paidBy.reference)) {
+                            await tx.memberPayment.update({
+                                where: { paymentId: ledger.payment.paymentId },
+                                data: {
+                                    ...(paidBy.method ? { methodTitle: paidBy.method } : {}),
+                                    ...(paidBy.reference ? { reference: paidBy.reference } : {})
+                                }
+                            })
+                        }
+                        await log({ actorId: req.userId, action: 'door_payment_changed', targetId: memberId, details: { kind: kindName, id: parentId, title: row.title, ...paidBy } }, tx)
+                    })
+                    return res.json({ message: 'Payment details updated' })
+                }
+
+                await prisma.$transaction(async (tx) => {
+                    // the old answer out (its income row and a payment they
+                    // sent in with it), then the new one in
+                    await undoDoorPayment(tx, { kindName, link: existing, actorId: req.userId, title: row.title })
+                    const door = await settleDues(tx, { owed, dues, memberId, actorId: req.userId, item, paidBy })
+                    if (door) {
+                        await tx[linkName].update({ where: where(parentId, memberId), data: door })
+                    }
+                })
+                return res.json({ message: { paid: 'Changed to dues paid for the year', fee: 'Changed to entry paid', waive: 'Changed to waived' }[dues] })
+            }
+
             if (action === 'uncheck') {
                 if (status !== 'attended') { return res.status(409).json({ message: 'That member is not checked in' }) }
                 await prisma.$transaction(async (tx) => {
@@ -657,7 +751,7 @@ export function mountRoster(router, kind) {
                 return res.json({ message: 'Removed', offeredTo: promoted })
             }
 
-            res.status(400).json({ message: 'action must be one of: checkin, dues, undo-dues, uncheck, admit, offer, remove, add' })
+            res.status(400).json({ message: 'action must be one of: checkin, dues, undo-dues, change-dues, uncheck, admit, offer, remove, add' })
         } catch (err) {
             if (err.status) { return res.status(err.status).json({ message: err.message }) }
             // the treasurer marked them paid while the dues popup was up

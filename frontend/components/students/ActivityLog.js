@@ -88,6 +88,8 @@ function sentence(entry) {
 			return <>{actor} took {money(d.amount)} from {target} for {d.title} (non-member price)</>
 		case 'door_payment_undone':
 			return <>{actor} took back {target}&apos;s {d.was === 'waive' ? 'waived entry' : 'entry payment'} for {d.title}</>
+		case 'door_payment_changed':
+			return <>{actor} changed how {target} paid for {d.title}{[d.method, d.reference && `#${d.reference}`].filter(Boolean).length ? ` (${[d.method, d.reference && `#${d.reference}`].filter(Boolean).join(', ')})` : ''}</>
 		case 'payment_rejected':
 			// "reject" (declined) moves them to the waitlist; "send back" doesn't
 			if (d.declined) {
@@ -119,6 +121,7 @@ const DOT = {
 	fee_paid: 'bg-yellow',
 	dues_reset: 'bg-black/30',
 	door_payment_undone: 'bg-black/30',
+	door_payment_changed: 'bg-yellow',
 	payment_rejected: 'bg-red',
 	feedback_sent: 'bg-salmon-light',
 }

@@ -28,6 +28,11 @@ import prisma from './prismaClient.js'
 //   door_payment_undone  the treasurer took back an      details { kind, id, title, was: 'fee' | 'waive' }
 //                    entry paid or waived for one lab or
 //                    event (the check-in page's grey $)
+//   door_payment_changed  the treasurer changed how a   details { kind, id, title, method, reference }
+//                    paid entry was paid (the grey $'s
+//                    platform and transaction id). Changing
+//                    paid to waived (or back) logs as
+//                    door_payment_undone then the new one
 //   payment_rejected the treasurer sent a payment a      details { kind, schoolYear, title, reason }
 //                    member made back
 //   feedback_sent    someone sent the survey after a     details { kind, id, title } — never the
@@ -40,7 +45,7 @@ import prisma from './prismaClient.js'
 export const ACTIONS = [
     'role_changed', 'team_changed', 'points_awarded', 'checked_in', 'checkin_undone',
     'member_added', 'member_removed', 'account_deleted', 'dues_paid', 'dues_cleared', 'dues_waived',
-    'fee_paid', 'dues_reset', 'door_payment_undone', 'payment_rejected', 'feedback_sent'
+    'fee_paid', 'dues_reset', 'door_payment_undone', 'door_payment_changed', 'payment_rejected', 'feedback_sent'
 ]
 
 export const fullName = (user) =>

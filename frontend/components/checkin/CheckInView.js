@@ -15,6 +15,7 @@ import ConfirmationPopup from '@/components/ConfirmationPopup'
 import UnpaidPopup from '@/components/checkin/UnpaidPopup'
 import LastSent from '@/components/LastSent'
 import DuesPopup from '@/components/checkin/DuesPopup'
+import DoorPaymentPopup from '@/components/checkin/DoorPaymentPopup'
 import { FeedbackControls } from '@/components/feedback/Feedback'
 import { PaymentDetails, ReviewButtons, ScreenshotCircle } from '@/components/payments/PaymentReview'
 import { Popup, PopupButton, priceText } from '@/components/labs/LabViewParts'
@@ -43,8 +44,8 @@ import { dueBody, dueInput, dueOk, usualDueText } from '@/lib/finances'
 //
 // Beside anyone's buttons, where they stand on dues (DuesMark): a gold crown
 // when the year's are paid, a $ while the door would ask, grey once the entry's
-// been paid or waived for this one — which the treasurer or admin can click to
-// take back. Over the first column, "email unpaid" reminds everyone with a
+// been paid or waived for this one — click it to see how it was paid, and the
+// treasurer or admin can change it there or take it back (DoorPaymentPopup). Over the first column, "email unpaid" reminds everyone with a
 // green $ to pay by the due date (a week before, 11:59 PM, unless the form set
 // one); and the header's
 // "payments" is where officers and up approve, send back or reject what
@@ -228,14 +229,13 @@ function RowButton({ tone, label, onClick, disabled, children }) {
 //   crown    the year's dues are paid — a VIP (or j-board who've paid)
 //   $        the door would ask them — click it to settle it before they're
 //            here (`onSettle`: the same dues popup a check-in opens)
-//   grey $   the entry paid, or waived, for this one — the tick won't ask
+//   grey $   the entry paid, or waived, for this one — the tick won't ask.
+//            `onOpen` makes it a button: how it was paid (DoorPaymentPopup)
 //
 // Nothing for staff, who never pay, nor where nobody's asked (an event open
 // to everyone, or no dues or price set). The $ only on the not-checked-in
 // column, where there's still a door to settle — `onSettle` says it's that one.
-// `onUndo` (the treasurer's and admin's) makes the grey $ a button that takes
-// the entry back.
-function DuesMark({ row, onSettle, onUndo, disabled }) {
+function DuesMark({ row, onSettle, onOpen, disabled }) {
 	const slot = `
 		w-[22px]
 		h-[22px]
@@ -253,9 +253,9 @@ function DuesMark({ row, onSettle, onUndo, disabled }) {
 	}
 	if (row.doorPayment) {
 		const what = row.doorPayment === 'fee' ? 'Entry paid' : 'Entry waived'
-		if (onUndo) {
+		if (onOpen) {
 			return (
-				<RowButton tone="dues-done" label={`${what} for this one. Click to take it back`} onClick={onUndo} disabled={disabled}>
+				<RowButton tone="dues-done" label={`${what} for this one. Click to see how`} onClick={onOpen} disabled={disabled}>
 					<DollarIcon className="w-[15px] h-[15px]" />
 				</RowButton>
 			)
@@ -924,6 +924,9 @@ export default function CheckInView({ kind, id }) {
 	const [showPayments, setShowPayments] = useState(false)
 	// the grey $ being taken back, while it's asked about
 	const [undoing, setUndoing] = useState(null)
+	// the grey $ opened: { row, owed } — owed is what each answer would come
+	// to, for the treasurer or admin who can change it (null for anyone else)
+	const [doorShown, setDoorShown] = useState(null)
 	// "email unpaid": asked, then the answer
 	const [reminding, setReminding] = useState(false)
 	const [notice, setNotice] = useState(null)
@@ -1146,6 +1149,27 @@ export default function CheckInView({ kind, id }) {
 		setNotice(reply.message)
 		readLastSent()
 		return reply
+	}
+
+	// the grey $: the treasurer or admin are asked what each answer would come
+	// to, so the popup can offer to change it; everyone else just sees it
+	const openDoor = async (row) => {
+		setError(null)
+		if (!books) {
+			setDoorShown({ row, owed: null })
+			return
+		}
+		try {
+			const owed = await api.rosterAction(id, { memberId: row.memberId, action: 'change-dues' })
+			setDoorShown({ row, owed })
+		} catch (err) {
+			setError(err.message)
+		}
+	}
+	const changeDoor = async (row, dues, paidBy) => {
+		const reply = await api.rosterAction(id, { memberId: row.memberId, action: 'change-dues', dues, ...paidBy })
+		await loadRoster()
+		setNotice(`${fullName(row)}: ${reply.message.charAt(0).toLowerCase()}${reply.message.slice(1)}`)
 	}
 
 	const undoEntry = async (row) => {
@@ -1552,7 +1576,7 @@ export default function CheckInView({ kind, id }) {
 									<DuesMark
 										row={row}
 										onSettle={acts(row) ? () => act(row.memberId, 'dues') : undefined}
-										onUndo={books ? () => setUndoing(row) : undefined}
+										onOpen={() => openDoor(row)}
 										disabled={busy.has(row.memberId)}
 									/>
 									{acts(row) && <>
@@ -1591,7 +1615,7 @@ export default function CheckInView({ kind, id }) {
 								">
 									<DuesMark
 										row={row}
-										onUndo={books ? () => setUndoing(row) : undefined}
+										onOpen={() => openDoor(row)}
 										disabled={busy.has(row.memberId)}
 									/>
 									{acts(row) && <RowButton
@@ -1677,6 +1701,16 @@ export default function CheckInView({ kind, id }) {
 						await loadRoster()
 					}}
 					onClose={() => setShowPayments(false)}
+				/>
+			)}
+			{doorShown && (
+				<DoorPaymentPopup
+					row={doorShown.row}
+					owed={doorShown.owed}
+					methods={methods}
+					onChoose={books && acts(doorShown.row) ? (dues, paidBy) => changeDoor(doorShown.row, dues, paidBy) : undefined}
+					onUndo={books && acts(doorShown.row) ? () => setUndoing(doorShown.row) : undefined}
+					onClose={() => setDoorShown(null)}
 				/>
 			)}
 			{undoing && (
