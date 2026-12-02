@@ -400,7 +400,10 @@ function PickerField({ id, type, shown, onType, value, onChange, mode, icon, lab
 	const Icon = icon
 
 	return (
-		<div ref={anchor} className="relative">
+		<div ref={anchor} className="relative min-w-0">
+			{/* iOS Safari gives a date or time input a width of its own that
+			    w-full doesn't beat, so it ran past the popup's edge: no native
+			    look, no minimum, and it keeps to its box */}
 			<input
 				id={id}
 				type={type}
@@ -410,6 +413,11 @@ function PickerField({ id, type, shown, onType, value, onChange, mode, icon, lab
 				className={`
 					${className}
 					${fit.pad}
+					block
+					min-w-0
+					max-w-full
+					appearance-none
+					[&::-webkit-date-and-time-value]:text-left
 					[&::-webkit-calendar-picker-indicator]:hidden
 				`}
 			/>

@@ -1042,12 +1042,12 @@ function EventDialog({ categories, date = '', onClose, onSave }) {
 						/>
 					</label>
 
-					{/* the date takes a third and the two times the rest: a date fits
-					    in less than half, and an even split cut the times' AM/PM off */}
+					{/* the date, the start and the end each on a line of their own:
+					    side by side they ran off the popup's edge on a phone and
+					    cut the times' AM/PM off on a wider screen */}
 					<div className="
 						grid
 						grid-cols-1
-						sm:grid-cols-[minmax(0,1fr)_minmax(0,2fr)]
 						gap-4
 					">
 						<label className="block">
@@ -1059,12 +1059,12 @@ function EventDialog({ categories, date = '', onClose, onSave }) {
 								className={FIELD}
 							/>
 						</label>
-						{/* start and end side by side in the date's neighbour — the end
-						    is optional, and has to come after the start */}
+						{/* the start above the end — the end is optional, and has to
+						    come after the start */}
 						<div className="
 							grid
-							grid-cols-2
-							gap-2
+							grid-cols-1
+							gap-4
 						">
 							<label className="block">
 								<Label>time</Label>
