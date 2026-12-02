@@ -175,7 +175,8 @@ export function metaLine(lab) {
 // Text on the left, the 303×210 photo on the right, tops aligned, the space
 // between them taking up the slack. Whatever the stage needs under the
 // description (the rsvp button, the QR button) comes in as children and sits
-// in the text column. Below `lg` the photo goes on top.
+// in the text column. Below `lg` the photo goes on top, and it, the date line
+// and the title are centred across the page (the description stays left).
 // `accent` is the title's colour class — salmon for a lab, and the event page
 // (which borrows this layout) passes its own. `aside` goes under the photo —
 // the event page's links.
@@ -185,7 +186,8 @@ export function LabIntro({ lab, accent = 'text-salmon', aside = null, children }
 			flex
 			flex-col-reverse
 			lg:flex-row
-			items-start
+			items-center
+			lg:items-start
 			justify-between
 			gap-8
 			lg:gap-10
@@ -202,6 +204,8 @@ export function LabIntro({ lab, accent = 'text-salmon', aside = null, children }
 					text-[15px]
 					leading-[22px]
 					text-black
+					text-center
+					lg:text-left
 				">
 					{metaLine(lab)}
 				</p>
@@ -213,6 +217,8 @@ export function LabIntro({ lab, accent = 'text-salmon', aside = null, children }
 					${accent}
 					mt-[7px]
 					break-words
+					text-center
+					lg:text-left
 				`}>
 					{lab.title}
 				</h1>
