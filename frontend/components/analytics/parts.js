@@ -1104,23 +1104,42 @@ const CHART = {
 	padLeft: 64,
 }
 
-// Axis labels: $0, $1.25k, $2.5k — the chart is read for shape, not for cents.
+// One school year, aug to jul, is what the chart frames at a time. A longer
+// history scrolls sideways behind it.
+const FRAME = 12
+
+// the read-out over the month being read
+const TIP = { width: 150, height: 46, gap: 16 }
+
+// Axis labels: $0, $25, −$50, $1.25k — the chart is read for shape, not for
+// cents, but a small balance still gets the step it's divided by.
 function axisLabel(value) {
-	if (value === 0) return '$0'
-	if (value < 1000) return `$${Math.round(value)}`
-	return `$${Number((value / 1000).toFixed(2))}k`
+	const size = Math.abs(value)
+	if (size < 0.005) return '$0'
+	const sign = value < 0 ? '−' : ''
+	if (size < 1000) return `${sign}$${Number(size.toFixed(2))}`
+	return `${sign}$${Number((size / 1000).toFixed(2))}k`
 }
 
-// A step the eye can divide: the axis runs 0 to step*4, so the four gridlines
-// always land on round money instead of on 1,115 and its multiples.
-function axisScale(peak) {
-	if (!(peak > 0)) return { step: 250, max: 1000 }
-	const raw = peak / 4
-	const power = Math.pow(10, Math.floor(Math.log10(raw)))
-	const scaled = raw / power
-	const nice = [1, 1.25, 1.5, 2, 2.5, 3, 4, 5, 10].find((candidate) => scaled <= candidate) ?? 10
-	const step = nice * power
-	return { step, max: step * 4 }
+// A step the eye can divide, and the round money either side of the lowest
+// and highest balance in frame: four gridlines at most, landing on 25s and 50s
+// instead of on 1,115 and its multiples.
+function axisScale(low, high) {
+	// a flat line gets $0 for company, so it sits somewhere rather than nowhere
+	if (high - low < 0.005) {
+		low = Math.min(low, 0)
+		high = Math.max(high, 0)
+	}
+	if (high - low < 0.005) return { min: 0, max: 100, step: 25 }
+	const power = Math.pow(10, Math.floor(Math.log10((high - low) / 4)))
+	for (let place = power; ; place *= 10) {
+		for (const nice of [1, 1.25, 1.5, 2, 2.5, 3, 4, 5]) {
+			const step = nice * place
+			const min = Math.floor(low / step + 1e-9) * step
+			const max = Math.ceil(high / step - 1e-9) * step
+			if ((max - min) / step <= 4 + 1e-9) return { min, max, step }
+		}
+	}
 }
 
 // A cubic through every point, with the handles dropped on the midpoint of each
@@ -1138,70 +1157,262 @@ function linePath(points) {
 	return path
 }
 
-export function BalanceChart({ series }) {
-	// Resting on the last month rather than on nothing, so the card always has a
-	// number on it — hovering only moves the read-out along.
-	const [hover, setHover] = useState(null)
+// How far between two months' balances the curve above is, `across` of the way
+// from one month to the next. With the handles on the midpoint, x runs
+// 1.5t − 1.5t² + t³ along it and the value eases by 3t² − 2t³; this finds t.
+// It's what the frame's edges are read at, so the axis fits the line exactly
+// as it's cut off rather than the whole of a month half out of view.
+function curveAt(across) {
+	let low = 0
+	let high = 1
+	for (let i = 0; i < 24; i++) {
+		const t = (low + high) / 2
+		if (1.5 * t - 1.5 * t * t + t * t * t < across) low = t
+		else high = t
+	}
+	const t = (low + high) / 2
+	return 3 * t * t - 2 * t * t * t
+}
 
-	const { step, max } = axisScale(Math.max(...series.map((point) => point.value)))
+function clamp(value, low, high) {
+	return Math.min(Math.max(value, low), high)
+}
+
+// `series` is one point per month (see balanceSeries in lib/finances.js),
+// oldest first. The frame opens on the newest twelve — the year being shown —
+// and a trackpad swipe, a drag or the arrow keys take it back through the ones
+// before. The axis is fitted to whatever's in frame.
+export function BalanceChart({ series }) {
+	const svg = useRef(null)
+	// where the pointer is, in chart units; null when it's off the chart
+	const [pointerX, setPointerX] = useState(null)
+	// how many months the frame has been taken back from the newest, fractional
+	// mid-scroll. Counted from the end so the frame stays on the year being
+	// shown when an older entry lengthens the history.
+	const [back, setBack] = useState(0)
+	const [dragging, setDragging] = useState(false)
+	const drag = useRef(null)
+
+	const shown = Math.min(series.length, FRAME)
+	const room = series.length - shown
+	const scrolled = clamp(back, 0, room)
+	// the same, for the wheel listener, which outlives any one render
+	const backNow = useRef(scrolled)
+	useEffect(() => {
+		backNow.current = scrolled
+	}, [scrolled])
+	// the month at the frame's left edge, fractional mid-scroll
+	const start = room - scrolled
+
 	const plotWidth = CHART.width - CHART.padLeft - CHART.padRight
 	const plotHeight = CHART.height - CHART.padTop - CHART.padBottom
+	const plotRight = CHART.width - CHART.padRight
 	const baseline = CHART.padTop + plotHeight
-	const gap = plotWidth / (series.length - 1)
+	const gap = plotWidth / Math.max(shown - 1, 1)
 
-	const points = series.map((point, i) => ({
-		...point,
-		x: CHART.padLeft + i * gap,
-		y: CHART.padTop + (1 - point.value / max) * plotHeight,
-	}))
+	// the months wholly in frame
+	const first = Math.ceil(start - 1e-6)
+	const last = Math.floor(start + shown - 1 + 1e-6)
 
-	const reading = hover ?? points.length - 1
-	const active = points[reading]
-	const ticks = [0, 1, 2, 3, 4].map((i) => i * step)
+	// the lowest low and highest high in frame, the line where it's cut off at
+	// either edge included
+	let low = Infinity
+	let high = -Infinity
+	for (let i = first; i <= last; i++) {
+		low = Math.min(low, series[i].value)
+		high = Math.max(high, series[i].value)
+	}
+	for (const edge of [start, start + shown - 1]) {
+		const before = Math.floor(edge)
+		if (edge - before < 1e-6 || before + 1 >= series.length) continue
+		const from = series[before].value
+		const value = from + (series[before + 1].value - from) * curveAt(edge - before)
+		low = Math.min(low, value)
+		high = Math.max(high, value)
+	}
+	const { min, max, step } = axisScale(low, high)
+	const yOf = (value) => CHART.padTop + (1 - (value - min) / (max - min)) * plotHeight
 
-	// The read-out is 150 wide and sits over its point; clamping it to the plot
-	// keeps january's and july's from hanging off the card.
-	const tipWidth = 150
-	const tipLeft = Math.min(
-		Math.max(active.x - tipWidth / 2, CHART.padLeft),
-		CHART.width - CHART.padRight - tipWidth
-	)
-	// above the point unless the month is a high one, where there's no room for
-	// it up there and pinning it to the top edge would sit it on the dot
-	const roomAbove = active.y - 62 >= CHART.padTop
-	const tipTop = roomAbove ? active.y - 62 : active.y + 16
+	// the months in frame and one either side, so the line runs off the edges
+	// instead of stopping short of them
+	const points = []
+	for (let i = Math.max(first - 1, 0); i <= Math.min(last + 1, series.length - 1); i++) {
+		points.push({
+			...series[i],
+			index: i,
+			x: CHART.padLeft + (i - start) * gap,
+			y: yOf(series[i].value),
+		})
+	}
+	const pointAt = (index) => points.find((point) => point.index === index)
+
+	// Resting on the newest month in frame rather than on nothing, so the card
+	// always has a number on it — the pointer only moves the read-out along.
+	const reading = pointerX === null
+		? last
+		: clamp(Math.round(start + (pointerX - CHART.padLeft) / gap), first, last)
+	const active = pointAt(reading)
+
+	const ticks = []
+	const count = Math.round((max - min) / step)
+	for (let i = 0; i <= count; i++) ticks.push(min + i * step)
+	// the fill runs down to $0 where $0 is in frame, else to whichever edge is
+	// nearer it
+	const floor = yOf(clamp(0, min, max))
+
+	// The read-out sits over its point, kept inside the plot side to side; it
+	// drops under the point when the month is too high for it to fit above.
+	// Either way it stays in the chart, never on the dot.
+	const tipLeft = clamp(active.x - TIP.width / 2, CHART.padLeft, plotRight - TIP.width)
+	const above = active.y - TIP.gap - TIP.height
+	const tipTop = above >= 0
+		? above
+		: Math.min(active.y + TIP.gap, CHART.height - TIP.height)
+
+	// screen pixels -> months
+	function monthsIn(pixels) {
+		const matrix = svg.current?.getScreenCTM()
+		return matrix ? pixels / matrix.a / gap : 0
+	}
+
+	function moveBy(months) {
+		setBack((current) => clamp(clamp(current, 0, room) + months, 0, room))
+	}
+
+	// A sideways swipe or a shift-scroll moves the frame. Only while there's
+	// further to go: at either end the page gets the gesture back. Attached by
+	// hand because React's wheel listener can't stop the page scrolling.
+	useEffect(() => {
+		const element = svg.current
+		if (!element || room === 0) return undefined
+		function onWheel(event) {
+			const scale = event.deltaMode === 1 ? 16 : 1
+			const sideways = Math.abs(event.deltaX) > Math.abs(event.deltaY)
+				? event.deltaX
+				: event.shiftKey ? event.deltaY : 0
+			if (!sideways) return
+			const matrix = element.getScreenCTM()
+			if (!matrix) return
+			// rightwards is newer, which is fewer months back
+			const months = -(sideways * scale) / matrix.a / gap
+			const next = clamp(backNow.current + months, 0, room)
+			if (next === backNow.current) return
+			event.preventDefault()
+			backNow.current = next
+			setBack(next)
+		}
+		element.addEventListener('wheel', onWheel, { passive: false })
+		return () => element.removeEventListener('wheel', onWheel)
+	}, [room, gap])
+
+	function toChartX(clientX) {
+		const matrix = svg.current?.getScreenCTM()
+		return matrix ? (clientX - matrix.e) / matrix.a : null
+	}
+
+	function onPointerDown(event) {
+		// a tap on a phone reads the month it lands on
+		setPointerX(toChartX(event.clientX))
+		if (room === 0 || event.button !== 0) return
+		drag.current = { id: event.pointerId, x: event.clientX, back: scrolled, moved: false }
+	}
+
+	function onPointerMove(event) {
+		setPointerX(toChartX(event.clientX))
+		const held = drag.current
+		if (!held || held.id !== event.pointerId) return
+		const moved = event.clientX - held.x
+		if (!held.moved && Math.abs(moved) < 4) return
+		if (!held.moved) {
+			held.moved = true
+			setDragging(true)
+			svg.current?.setPointerCapture(event.pointerId)
+		}
+		// dragging the line rightwards brings older months into frame
+		setBack(clamp(held.back + monthsIn(moved), 0, room))
+	}
+
+	function onPointerUp(event) {
+		if (drag.current?.id !== event.pointerId) return
+		drag.current = null
+		setDragging(false)
+	}
+
+	function onKeyDown(event) {
+		if (room === 0) return
+		if (event.key === 'ArrowLeft') moveBy(1)
+		else if (event.key === 'ArrowRight') moveBy(-1)
+		else if (event.key === 'Home') moveBy(room)
+		else if (event.key === 'End') moveBy(-room)
+		else return
+		event.preventDefault()
+	}
+
+	// the thin bar under the months that says where in the history the frame is
+	const thumbWidth = room > 0 ? Math.max(plotWidth * (shown / series.length), 24) : 0
+	const thumbLeft = room > 0 ? CHART.padLeft + (start / room) * (plotWidth - thumbWidth) : 0
 
 	return (
 		<svg
+			ref={svg}
 			viewBox={`0 0 ${CHART.width} ${CHART.height}`}
-			className="
+			className={`
 				w-full
 				h-auto
 				max-h-full
 				select-none
-			"
-			onMouseLeave={() => setHover(null)}
+				outline-none
+				${room > 0 ? 'touch-pan-y focus-visible:ring-2 focus-visible:ring-black/20 rounded-lg' : ''}
+				${room > 0 ? (dragging ? 'cursor-grabbing' : 'cursor-grab') : ''}
+			`}
+			onPointerDown={onPointerDown}
+			onPointerMove={onPointerMove}
+			onPointerUp={onPointerUp}
+			onPointerCancel={onPointerUp}
+			onPointerLeave={(event) => {
+				if (event.pointerType === 'mouse' && !drag.current) setPointerX(null)
+			}}
+			onKeyDown={onKeyDown}
+			tabIndex={room > 0 ? 0 : undefined}
 			role="img"
-			aria-label="Balance at the close of each month"
+			aria-label={room > 0
+				? 'Balance at the close of each month. Use the arrow keys to see earlier months.'
+				: 'Balance at the close of each month'}
 		>
 			<defs>
 				<linearGradient id="balance-fill" x1="0" y1="0" x2="0" y2="1">
 					<stop offset="0%" stopColor="#FF8A78" stopOpacity="0.45" />
 					<stop offset="100%" stopColor="#FF8A78" stopOpacity="0" />
 				</linearGradient>
+				<linearGradient id="balance-fade-left" x1="0" y1="0" x2="1" y2="0">
+					<stop offset="0%" stopColor="#FFFFFF" stopOpacity="1" />
+					<stop offset="100%" stopColor="#FFFFFF" stopOpacity="0" />
+				</linearGradient>
+				<linearGradient id="balance-fade-right" x1="1" y1="0" x2="0" y2="0">
+					<stop offset="0%" stopColor="#FFFFFF" stopOpacity="1" />
+					<stop offset="100%" stopColor="#FFFFFF" stopOpacity="0" />
+				</linearGradient>
+				{/* the line and its fill stop at the plot's sides as it scrolls */}
+				<clipPath id="balance-plot">
+					<rect x={CHART.padLeft - 3} y="0" width={plotWidth + 6} height={CHART.height} />
+				</clipPath>
+				{/* a month name is let a little past them, so aug and jul show whole */}
+				<clipPath id="balance-months">
+					<rect x={CHART.padLeft - 18} y="0" width={plotWidth + 36} height={CHART.height} />
+				</clipPath>
 			</defs>
 
 			{/* gridlines and the money they stand for */}
 			{ticks.map((tick) => {
-				const y = CHART.padTop + (1 - tick / max) * plotHeight
+				const y = yOf(tick)
 				return (
 					<g key={tick}>
 						<line
 							x1={CHART.padLeft}
 							y1={y}
-							x2={CHART.width - CHART.padRight}
+							x2={plotRight}
 							y2={y}
-							stroke="rgba(0,0,0,0.12)"
+							stroke={Math.abs(tick) < 0.005 ? 'rgba(0,0,0,0.22)' : 'rgba(0,0,0,0.12)'}
 							strokeWidth="1"
 							strokeDasharray="4 6"
 						/>
@@ -1221,17 +1432,65 @@ export function BalanceChart({ series }) {
 				)
 			})}
 
-			<path
-				d={`${linePath(points)} L ${points[points.length - 1].x} ${baseline} L ${points[0].x} ${baseline} Z`}
-				fill="url(#balance-fill)"
-			/>
-			<path
-				d={linePath(points)}
-				fill="none"
-				stroke="#E35944"
-				strokeWidth="2.5"
-				strokeLinecap="round"
-			/>
+			<g clipPath="url(#balance-plot)">
+				{/* where each school year opens, once there's more than one to
+				    scroll through */}
+				{room > 0 && points.filter((point) => point.month === 'aug').map((point) => (
+					<g key={`year-${point.index}`}>
+						<line
+							x1={point.x}
+							y1={CHART.padTop}
+							x2={point.x}
+							y2={baseline}
+							stroke="rgba(0,0,0,0.12)"
+							strokeWidth="1"
+						/>
+						<text
+							x={point.x + 6}
+							y={CHART.padTop + 10}
+							className="
+								font-vietnam
+								fill-black/35
+								text-[11px]
+							"
+						>
+							{point.year}
+						</text>
+					</g>
+				))}
+
+				<path
+					d={`${linePath(points)} L ${points[points.length - 1].x} ${floor} L ${points[0].x} ${floor} Z`}
+					fill="url(#balance-fill)"
+				/>
+				<path
+					d={linePath(points)}
+					fill="none"
+					stroke="#E35944"
+					strokeWidth="2.5"
+					strokeLinecap="round"
+				/>
+			</g>
+
+			{/* a soft edge on whichever side there's more to scroll to */}
+			{start > 0.01 && (
+				<rect
+					x={CHART.padLeft - 3}
+					y={CHART.padTop}
+					width="28"
+					height={plotHeight}
+					fill="url(#balance-fade-left)"
+				/>
+			)}
+			{start < room - 0.01 && (
+				<rect
+					x={plotRight - 25}
+					y={CHART.padTop}
+					width="28"
+					height={plotHeight}
+					fill="url(#balance-fade-right)"
+				/>
+			)}
 
 			{/* the month being read: a dropped line, a dot, and the amount */}
 			<line
@@ -1252,17 +1511,58 @@ export function BalanceChart({ series }) {
 				strokeWidth="2.5"
 			/>
 
-			<g>
+			{/* month names */}
+			<g clipPath="url(#balance-months)">
+				{points.map((point) => (
+					<text
+						key={point.index}
+						x={point.x}
+						y={CHART.height - (room > 0 ? 13 : 10)}
+						textAnchor="middle"
+						className={`
+							font-vietnam
+							text-[12px]
+							${point.index === reading ? 'fill-black font-semibold' : 'fill-black/45'}
+						`}
+					>
+						{point.month}
+					</text>
+				))}
+			</g>
+
+			{room > 0 && (
+				<g>
+					<rect
+						x={CHART.padLeft}
+						y={CHART.height - 4}
+						width={plotWidth}
+						height="3"
+						rx="1.5"
+						fill="rgba(0,0,0,0.06)"
+					/>
+					<rect
+						x={thumbLeft}
+						y={CHART.height - 4}
+						width={thumbWidth}
+						height="3"
+						rx="1.5"
+						fill="rgba(0,0,0,0.25)"
+					/>
+				</g>
+			)}
+
+			{/* drawn last, so nothing scrolls over it */}
+			<g pointerEvents="none">
 				<rect
 					x={tipLeft}
 					y={tipTop}
-					width={tipWidth}
-					height="46"
+					width={TIP.width}
+					height={TIP.height}
 					rx="10"
 					fill="#171717"
 				/>
 				<text
-					x={tipLeft + tipWidth / 2}
+					x={tipLeft + TIP.width / 2}
 					y={tipTop + 20}
 					textAnchor="middle"
 					className="
@@ -1275,7 +1575,7 @@ export function BalanceChart({ series }) {
 					{money(active.value)}
 				</text>
 				<text
-					x={tipLeft + tipWidth / 2}
+					x={tipLeft + TIP.width / 2}
 					y={tipTop + 36}
 					textAnchor="middle"
 					className="
@@ -1284,35 +1584,9 @@ export function BalanceChart({ series }) {
 						text-[11px]
 					"
 				>
-					balance | {active.month}
+					balance | {active.label ?? active.month}
 				</text>
 			</g>
-
-			{/* month names, and the invisible column each one answers to */}
-			{points.map((point, i) => (
-				<g key={point.month}>
-					<text
-						x={point.x}
-						y={CHART.height - 10}
-						textAnchor="middle"
-						className={`
-							font-vietnam
-							text-[12px]
-							${i === reading ? 'fill-black font-semibold' : 'fill-black/45'}
-						`}
-					>
-						{point.month}
-					</text>
-					<rect
-						x={point.x - gap / 2}
-						y={CHART.padTop}
-						width={gap}
-						height={plotHeight + 24}
-						fill="transparent"
-						onMouseEnter={() => setHover(i)}
-					/>
-				</g>
-			))}
 		</svg>
 	)
 }

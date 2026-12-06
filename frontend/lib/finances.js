@@ -491,6 +491,11 @@ export function openingBalance(income, expenses, year) {
 // The balance at the close of each month, which is what the chart plots. Months
 // with nothing in them hold the line flat rather than dropping it to zero.
 //
+// It runs from the first month the books have anything in (or the year's
+// august, if that's earlier) to the close of the year being shown, so the
+// chart can frame that year and still scroll back through the ones before it.
+// Each point is { month: 'aug', label: 'aug 2026', year: '2026–27', value }.
+//
 // For "all years" it's one point per school year instead — the balance at the
 // close of each — after the balance the books started at.
 export function balanceSeries(income, expenses, year, years = []) {
@@ -507,15 +512,35 @@ export function balanceSeries(income, expenses, year, years = []) {
 		}
 		return series
 	}
-	const net = MONTHS.map(() => 0)
-	for (const entry of inYear(income, year)) net[monthSlot(entry.date)] += entry.amount
-	for (const entry of inYear(expenses, year)) net[monthSlot(entry.date)] -= entry.amount
+	const end = yearEnd(year).slice(0, 7)
+	const firstEntry = [...income, ...expenses].map((entry) => entry.date.slice(0, 7)).sort()[0]
+	let stamp = yearStart(year).slice(0, 7)
+	if (firstEntry && firstEntry < stamp) stamp = firstEntry
+
+	// net of each month, keyed 'YYYY-MM'
+	const net = {}
+	for (const entry of income) {
+		const key = entry.date.slice(0, 7)
+		net[key] = (net[key] ?? 0) + entry.amount
+	}
+	for (const entry of expenses) {
+		const key = entry.date.slice(0, 7)
+		net[key] = (net[key] ?? 0) - entry.amount
+	}
 
 	const series = []
-	let running = openingBalance(income, expenses, year)
-	for (let slot = 0; slot < MONTHS.length; slot++) {
-		running += net[slot]
-		series.push({ month: MONTHS[slot], value: running })
+	let running = OPENING_BALANCE +
+		total(income.filter((entry) => entry.date < `${stamp}-01`)) -
+		total(expenses.filter((entry) => entry.date < `${stamp}-01`))
+	for (; stamp <= end; stamp = shiftMonth(stamp, 1)) {
+		running += net[stamp] ?? 0
+		const month = MONTHS[monthSlot(`${stamp}-01`)]
+		series.push({
+			month,
+			label: `${month} ${stamp.slice(0, 4)}`,
+			year: schoolYear(`${stamp}-01`),
+			value: running,
+		})
 	}
 	return series
 }
