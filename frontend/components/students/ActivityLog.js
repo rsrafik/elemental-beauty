@@ -59,6 +59,9 @@ function sentence(entry) {
 		}
 		case 'points_awarded':
 			// a total typed by hand is logged as the difference, with before/after
+			if (d.reason === 'semester_reset') {
+				return <>{actor} reset {target}&apos;s points for the new semester, {d.from} to {d.to} ({pts})</>
+			}
 			if (d.reason === 'manual') {
 				return <>{actor} set {target}&apos;s points from {d.from} to {d.to} ({pts > 0 ? `+${pts}` : pts})</>
 			}

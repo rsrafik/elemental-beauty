@@ -772,6 +772,7 @@ const AWARD_REASON = {
 	discord_join: 'joined the discord',
 	vip_dues: 'became VIP',
 	manual: 'points adjusted',
+	semester_reset: 'new semester reset',
 }
 
 // 'october 10, 2026 · 5:00-7:00 PM'

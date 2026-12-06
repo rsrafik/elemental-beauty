@@ -5,6 +5,7 @@ import DashboardShell from '@/components/dashboards/DashboardShell'
 import DuesCard from '@/components/analytics/DuesCard'
 import CategoriesCard from '@/components/analytics/CategoriesCard'
 import AcceptedPaymentsCard from '@/components/analytics/AcceptedPaymentsCard'
+import PointsReset from '@/components/analytics/PointsReset'
 import { ReceiptDialog as SubmitReceiptDialog, ReceiptsCard } from '@/components/analytics/OfficerAnalytics'
 import { useCurrentUser, useJboardTeams, useRole } from '@/lib/session'
 import { canChange, onTreasuryTeam } from '@/lib/roles'
@@ -2198,6 +2199,8 @@ export default function TreasurerAnalytics() {
 				gap-6
 			">
 				<PageControls>
+					{/* the admin's, for a new semester — on the left, apart from the books' own controls */}
+					{role === 'admin' && <PointsReset />}
 					<button
 						type="button"
 						onClick={exportLedger}

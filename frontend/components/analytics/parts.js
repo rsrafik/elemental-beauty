@@ -911,9 +911,15 @@ export function Dialog({ title, note, onClose, onSubmit, children, closing = fal
 
 // Deleting a ledger row is the one thing on these pages that can't be undone
 // from the page itself, so it gets asked about by name.
-export function ConfirmDialog({ title, body, confirmLabel, onCancel, onConfirm }) {
+//
+// `children` go under the body. `typeToConfirm` is a word that has to be typed
+// exactly before the red button works, for the ones too big to take back with
+// a stray click (the semester's points reset).
+export function ConfirmDialog({ title, body, confirmLabel, onCancel, onConfirm, children, typeToConfirm }) {
 	const { closing, dismiss } = useDismiss()
 	const cancel = () => dismiss(onCancel)
+	const [typed, setTyped] = useState('')
+	const ready = !typeToConfirm || typed === typeToConfirm
 
 	return (
 		<Dialog
@@ -930,6 +936,28 @@ export function ConfirmDialog({ title, body, confirmLabel, onCancel, onConfirm }
 			">
 				{body}
 			</p>
+			{children}
+
+			{typeToConfirm && (
+				<label className="
+					block
+					mt-5
+				">
+					<Label>type {typeToConfirm} to confirm</Label>
+					<input
+						type="text"
+						value={typed}
+						onChange={(event) => setTyped(event.target.value)}
+						onKeyDown={(event) => { if (event.key === 'Enter' && ready) dismiss(onConfirm) }}
+						placeholder={typeToConfirm}
+						autoComplete="off"
+						autoCapitalize="characters"
+						spellCheck={false}
+						autoFocus
+						className={FIELD}
+					/>
+				</label>
+			)}
 
 			<div className="
 				mt-8
@@ -966,7 +994,13 @@ export function ConfirmDialog({ title, body, confirmLabel, onCancel, onConfirm }
 				<button
 					type="button"
 					onClick={() => dismiss(onConfirm)}
+					disabled={!ready}
 					className="
+						disabled:opacity-40
+						disabled:cursor-not-allowed
+						disabled:hover:translate-y-0
+						disabled:hover:shadow-none
+						disabled:hover:brightness-100
 						rounded-full
 						bg-red
 						px-6

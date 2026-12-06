@@ -10,7 +10,7 @@ import { sendVerificationEmail } from '../verification.js'
 import { STAFF, wantsEmail } from '../emailPrefs.js'
 import { emailAll, readMessage } from '../emailAll.js'
 import { hashPassword, passwordProblem } from '../passwords.js'
-import { log } from '../activity.js'
+import { fullName, log } from '../activity.js'
 import { duesStandings, payForVip, schoolYearOf, syncVipRoles } from '../dues.js'
 import { clubToday } from '../clubTime.js'
 import { lastSend, recordSend } from '../emailSends.js'
@@ -406,6 +406,82 @@ router.put('/me', async (req, res) => {
     } catch (err) {
         if (err.code === 'P2002') { return res.status(409).json({ message: takenMessage(err, data.username) }) }
         if (err.code === 'P2025') { return res.status(404).json({ message: 'Account not found' }) }
+        console.error(err.message)
+        res.sendStatus(500)
+    }
+})
+
+// Admin only: the new semester's points reset, from "reset points" on
+// /analytics. Everyone's points go back to what their one-time awards
+// (ONE_TIME_ACTIONS: following on instagram, joining the discord) gave them —
+// members.awards_claimed is the record of who has which — and everything else
+// goes: labs, events, reposts, feedback, VIP and anything set by hand. Someone
+// set by hand to less than those awards are worth keeps what they have.
+//
+// Each member whose points change gets a line in the log (reason
+// 'semester_reset', with the before and after), which is what keeps their
+// points history adding up. The page asks the admin to type CLEAR first; the
+// server asks for it too, so nothing but that popup can set it off.
+//
+// Admins and no one else. The advisor ranks with admin, so requireRole alone
+// would let them by; they're turned away here by name as well as by the
+// advisor's read-only rule (src/middleware/advisor.js).
+router.post('/points/reset', requireRole('admin'), denyRole('advisor'), async (req, res) => {
+    if (req.body?.confirm !== 'CLEAR') {
+        return res.status(400).json({ message: 'Type CLEAR to reset everyone’s points' })
+    }
+
+    try {
+        const reset = await prisma.$transaction(async (tx) => {
+            // locked for the length of the reset, so a check-in landing halfway
+            // through waits for it rather than being wiped out by it
+            const rows = await tx.$queryRaw`
+                SELECT m.user_id, m.points, m.awards_claimed, u.first_name, u.last_name, u.username
+                FROM members m JOIN users u ON u.user_id = m.user_id
+                FOR UPDATE OF m`
+            const changes = rows
+                .map((row) => {
+                    const kept = row.awards_claimed
+                        .filter((award) => ONE_TIME_ACTIONS.includes(award))
+                        .reduce((sum, award) => sum + POINTS[award], 0)
+                    const user = { firstName: row.first_name, lastName: row.last_name, username: row.username }
+                    return { userId: row.user_id, name: fullName(user), from: row.points, to: Math.min(kept, row.points) }
+                })
+                .filter((change) => change.to !== change.from)
+
+            // one write per new total — there are only a few (0, 2, 4)
+            const byTotal = new Map()
+            for (const change of changes) {
+                byTotal.set(change.to, [...(byTotal.get(change.to) ?? []), change.userId])
+            }
+            for (const [to, userIds] of byTotal) {
+                await tx.member.updateMany({ where: { userId: { in: userIds } }, data: { points: to } })
+            }
+
+            if (changes.length > 0) {
+                const actor = await tx.user.findUnique({
+                    where: { userId: req.userId },
+                    select: { firstName: true, lastName: true, username: true }
+                })
+                await tx.activityLog.createMany({
+                    data: changes.map((change) => ({
+                        actorId: req.userId,
+                        actorName: fullName(actor),
+                        action: 'points_awarded',
+                        targetId: change.userId,
+                        targetName: change.name,
+                        points: change.to - change.from,
+                        details: { reason: 'semester_reset', from: change.from, to: change.to }
+                    }))
+                })
+            }
+            return { members: changes.length, points: changes.reduce((sum, change) => sum + change.from - change.to, 0) }
+        })
+        res.json({
+            message: `Reset points for ${reset.members} ${reset.members === 1 ? 'member' : 'members'}`,
+            ...reset
+        })
+    } catch (err) {
         console.error(err.message)
         res.sendStatus(500)
     }

@@ -229,6 +229,9 @@ export const members = {
 	undoPoints: (id, action) => api(`/members/${id}/points/${action}`, { method: 'DELETE' }),
 	// a total typed by hand, logged as the difference it makes
 	setPoints: (id, points) => api(`/members/${id}/points`, { method: 'PUT', body: { points } }),
+	// admin, /analytics' "reset points": everyone back to just their instagram
+	// follow and discord join points. `confirm` must be 'CLEAR'
+	resetPoints: (confirm) => api('/members/points/reset', { method: 'POST', body: { confirm } }),
 	// what's behind /account's five numbers: { points, labs, events, awards, earlier }
 	history: () => api('/members/me/history'),
 }
