@@ -64,8 +64,6 @@ The club runs formulation labs on active ingredients, emulsions and product stab
 | Azu Nakao | Vice President, Co-Founder |
 | Rachel Rafik | Software Designer & Engineer, Social Media Manager, Co-Founder |
 | Michelle Cheng | Treasurer |
-| Aiden Tang | Formula Lead |
-| Vaanathy Periyar | Formula Lead |
 
 ## Phase B · The landing page
 
